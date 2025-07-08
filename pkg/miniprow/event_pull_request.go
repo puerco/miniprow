@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+package miniprow
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+
+	"github.com/google/go-github/v73/github"
+)
+
+// handlePullRequestEvent processes pull request events
+func (a *App) handlePullRequestEvent(body []byte, w http.ResponseWriter, r *http.Request) {
+	var payload = &github.PullRequestEvent{}
+	if err := json.Unmarshal(body, payload); err != nil {
+		a.Log(r.Context(), "Error parsing pull request payload: %v", err)
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
+
+	log.Printf("Received pull request event: action=%s, pr=%d, repo=%s",
+		payload.GetAction(), payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	switch payload.GetAction() {
+	case "opened":
+		a.handlePullRequestOpened(r.Context(), payload)
+	case "closed":
+		a.handlePullRequestClosed(r.Context(), payload)
+	case "synchronize":
+		a.handlePullRequestSynchronize(r.Context(), payload)
+	case "reopened":
+		a.handlePullRequestReopened(r.Context(), payload)
+	default:
+		a.Log(r.Context(), "Unhandled pull request action: %s", payload.GetAction())
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// Pull request event handlers - implement your logic here
+func (a *App) handlePullRequestOpened(ctx context.Context, payload *github.PullRequestEvent) {
+	a.Log(ctx, "TODO: Handle pull request opened - PR #%d in %s", payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	// Implement
+}
+
+func (a *App) handlePullRequestClosed(ctx context.Context, payload *github.PullRequestEvent) {
+	a.Log(ctx, "TODO: Handle pull request closed - PR #%d in %s", payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	// Implement
+}
+
+func (a *App) handlePullRequestSynchronize(ctx context.Context, payload *github.PullRequestEvent) {
+	a.Log(ctx, "TODO: Handle pull request synchronize - PR #%d in %s", payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	// Implement
+}
+
+func (a *App) handlePullRequestReopened(ctx context.Context, payload *github.PullRequestEvent) {
+	a.Log(ctx, "TODO: Handle pull request reopened - PR #%d in %s", payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	// Implement
+}
