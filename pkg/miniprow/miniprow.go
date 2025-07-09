@@ -142,6 +142,14 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		a.handlePullRequestEvent(body, w, r)
 	case "issue_comment":
 		a.handleCommentEvent(body, w, r)
+	case "check_suite":
+		a.handleCheckSuiteEvent(body, w, r)
+	case "check_run":
+		a.handleCheckRunEvent(body, w, r)
+	case "installation":
+		a.handleInstallationEvent(body, w, r)
+	case "installation_repositories":
+		a.handleInstallationRepositoriesEvent(body, w, r)
 	default:
 		log.Printf("Unhandled event type: %s", r.Header.Get("X-Github-Event"))
 		w.WriteHeader(http.StatusOK)

@@ -14,7 +14,7 @@ import (
 
 // handlePullRequestEvent processes pull request events
 func (a *App) handlePullRequestEvent(body []byte, w http.ResponseWriter, r *http.Request) {
-	var payload = &github.PullRequestEvent{}
+	payload := &github.PullRequestEvent{}
 	if err := json.Unmarshal(body, payload); err != nil {
 		a.Log(r.Context(), "Error parsing pull request payload: %v", err)
 		http.Error(w, "Bad request", http.StatusBadRequest)
@@ -25,13 +25,13 @@ func (a *App) handlePullRequestEvent(body []byte, w http.ResponseWriter, r *http
 		payload.GetAction(), payload.GetNumber(), payload.GetRepo().GetFullName())
 
 	switch payload.GetAction() {
-	case "opened":
+	case ActionOpened:
 		a.handlePullRequestOpened(r.Context(), payload)
-	case "closed":
+	case ActionClosed:
 		a.handlePullRequestClosed(r.Context(), payload)
-	case "synchronize":
+	case ActionSynchronize:
 		a.handlePullRequestSynchronize(r.Context(), payload)
-	case "reopened":
+	case ActionReopened:
 		a.handlePullRequestReopened(r.Context(), payload)
 	default:
 		a.Log(r.Context(), "Unhandled pull request action: %s", payload.GetAction())
