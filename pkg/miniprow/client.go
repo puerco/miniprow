@@ -10,7 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/google/go-github/v73/github"
+	"github.com/jferrl/go-githubauth"
+	"golang.org/x/oauth2"
 )
 
 // getInstallationAccessToken gets an access token for a specific installation
@@ -68,6 +73,25 @@ type (
 		ID int64
 	}
 )
+
+// InstallationClient returns a GitHub client configured with an installation's
+// credentials and a token source to renew it
+func (a *App) InstallationClient(installID int64) (*github.Client, error) {
+	appid, err := strconv.Atoi(a.config.AppID)
+	if err != nil {
+		return nil, err
+	}
+	appTokenSource, err := githubauth.NewApplicationTokenSource(int64(appid), a.config.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("creating application token source: %w", err)
+	}
+
+	installationTokenSource := githubauth.NewInstallationTokenSource(installID, appTokenSource)
+
+	httpClient := oauth2.NewClient(context.Background(), installationTokenSource)
+
+	return github.NewClient(httpClient), nil
+}
 
 // InstallationCall calls the github api using the installation access token
 func (a *App) InstallationCall(ctx context.Context, method, endpoint string, body io.Reader) (*http.Response, error) {
