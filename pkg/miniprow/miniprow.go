@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/go-github/v73/github"
 	"github.com/gorilla/mux"
 
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
+	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 )
 
 // App represents the GitHub application
@@ -161,4 +163,42 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 // some point will extract data from it.
 func (a *App) Log(_ context.Context, message string, params ...any) {
 	log.Printf(message+"\n", params...)
+}
+
+// CheckPullRequest builds a PR manager and uses it to merge it if it's conditions
+// are ready. This function is intended to be called after any event that may
+// set or alter the merge conditions.
+func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *github.Repository, pr *github.PullRequest) error {
+	// For some reason, some of objects returned from the go-github
+	// module sometimes are missing fields, this is why we separate the
+	// repo and pr into two arguments. These checks are here to ensure
+	// the repo and pr have the mininimal fields required.
+	if pr.GetNumber() == 0 {
+		return fmt.Errorf("pull request missing number")
+	}
+	if repo.GetName() == "" {
+		return fmt.Errorf("pull request missing name")
+	}
+	if repo.GetOwner().GetLogin() == "" {
+		return fmt.Errorf("pull request missing owner login")
+	}
+
+	// Build a client to talk to the app installation
+	client, err := a.InstallationClient(ctx, installID)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	manager, err := pullrequest.NewManager(pullrequest.WithClient(client))
+	if err != nil {
+		return fmt.Errorf("building PR manager: %w", err)
+	}
+
+	return manager.MergeIfReady(ctx, &pullrequest.PullRequest{
+		Number:        pr.GetNumber(),
+		Author:        pr.GetUser().GetLogin(),
+		Owner:         repo.GetOwner().GetLogin(),
+		Repo:          repo.GetName(),
+		HeadCommitSHA: pr.GetHead().GetSHA(),
+	})
 }

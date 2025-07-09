@@ -76,7 +76,7 @@ type (
 
 // InstallationClient returns a GitHub client configured with an installation's
 // credentials and a token source to renew it
-func (a *App) InstallationClient(installID int64) (*github.Client, error) {
+func (a *App) InstallationClient(ctx context.Context, installID int64) (*github.Client, error) {
 	appid, err := strconv.Atoi(a.config.AppID)
 	if err != nil {
 		return nil, err
@@ -88,7 +88,7 @@ func (a *App) InstallationClient(installID int64) (*github.Client, error) {
 
 	installationTokenSource := githubauth.NewInstallationTokenSource(installID, appTokenSource)
 
-	httpClient := oauth2.NewClient(context.Background(), installationTokenSource)
+	httpClient := oauth2.NewClient(ctx, installationTokenSource)
 
 	return github.NewClient(httpClient), nil
 }

@@ -76,10 +76,15 @@ func (a *App) handleCheckRunEvent(body []byte, w http.ResponseWriter, r *http.Re
 
 // Check suite event handlers - implement your logic here
 func (a *App) handleCheckSuiteCompleted(ctx context.Context, payload *github.CheckSuiteEvent) {
-	a.Log(ctx, "TODO: Handle check suite completed - suite_id=%d, conclusion=%s, repo=%s",
+	a.Log(ctx, "Handle check suite completed - suite_id=%d, conclusion=%s, repo=%s",
 		payload.GetCheckSuite().GetID(), payload.GetCheckSuite().GetConclusion(), payload.GetRepo().GetFullName())
 
-	// Implement
+	for _, pr := range payload.GetCheckSuite().PullRequests {
+		a.Log(ctx, "checking PR %s/%s#%d", pr.GetHead().GetRepo().GetOwner(), pr.GetHead().GetRepo().GetName(), pr.GetNumber())
+		if err := a.CheckPullRequest(ctx, payload.GetInstallation().GetID(), payload.GetRepo(), pr); err != nil {
+			a.Log(ctx, "Error: %v", err)
+		}
+	}
 }
 
 func (a *App) handleCheckSuiteRequested(ctx context.Context, payload *github.CheckSuiteEvent) {
