@@ -9,10 +9,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"slices"
+	"strings"
 
+	"github.com/chainguard-dev/clog"
 	"github.com/google/go-github/v73/github"
 )
+
+// ApprovedLabel is the label applied by the approve plugin once an
+// OWNERS-listed approver has /approve'd all changed files.
+const ApprovedLabel = "approved"
 
 // PullRequest abstracts a PR to handle it internally in the manager
 type PullRequest struct {
@@ -51,6 +57,15 @@ func WithMergeMethod(method string) OpFn {
 	}
 }
 
+// WithRequiredLabels configures the set of labels that must all be
+// present on the PR for ConditionsPass to succeed.
+func WithRequiredLabels(labels []string) OpFn {
+	return func(m *Manager) error {
+		m.Options.RequiredLabels = slices.Clone(labels)
+		return nil
+	}
+}
+
 // WithClient configures the GitHub API client that the
 // manager will use to do requests.
 func WithClient(client *github.Client) OpFn {
@@ -69,12 +84,18 @@ type Manager struct {
 
 // DefaultOptions are the default configuration for the manager
 var DefaultOptions = Options{
-	MergeMethod: "merge",
+	MergeMethod:    "merge",
+	RequiredLabels: []string{"lgtm", ApprovedLabel},
 }
 
 // Options configure the pr manager
 type Options struct {
 	MergeMethod string // "merge", "squash", and "rebase"
+
+	// RequiredLabels are labels that must all be present on a PR for
+	// ConditionsPass to succeed. Defaults cover Prow-like behaviour
+	// (lgtm + approved).
+	RequiredLabels []string
 }
 
 // MergeIfReady merges a pull request if  it's ready to go
@@ -186,20 +207,62 @@ func (m *Manager) ChecksPass(ctx context.Context, pr *PullRequest) (bool, error)
 	return true, nil
 }
 
-// ConditionsPass returns true when the conditions for a pull request to merge
-// are fulfilled. Initially this includes the required labels.
-func (m *Manager) ConditionsPass(_ context.Context, _ *PullRequest) (bool, error) {
+// ConditionsPass returns true when all labels listed in
+// Options.RequiredLabels are present on the pull request.
+func (m *Manager) ConditionsPass(ctx context.Context, pr *PullRequest) (bool, error) {
+	if len(m.Options.RequiredLabels) == 0 {
+		return true, nil
+	}
+	labels, err := m.labelSet(ctx, pr)
+	if err != nil {
+		return false, err
+	}
+	for _, required := range m.Options.RequiredLabels {
+		if _, ok := labels[strings.ToLower(required)]; !ok {
+			m.Log(ctx, "Not merging: %s/%s#%d missing required label %q", pr.Owner, pr.Repo, pr.Number, required)
+			return false, nil
+		}
+	}
 	return true, nil
 }
 
-// ApproversPass indicates when the required number of authorized approvers
-// have approved the pull request.
-func (m *Manager) ApproversPass(_ context.Context, _ *PullRequest) (bool, error) {
+// ApproversPass indicates whether the PR has received approval from an
+// authorised OWNERS-listed approver. The approve plugin enforces the
+// OWNERS check and applies the `approved` label on success, so here we
+// only need to look for that label.
+func (m *Manager) ApproversPass(ctx context.Context, pr *PullRequest) (bool, error) {
+	labels, err := m.labelSet(ctx, pr)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := labels[ApprovedLabel]; !ok {
+		m.Log(ctx, "Not merging: %s/%s#%d is not approved", pr.Owner, pr.Repo, pr.Number)
+		return false, nil
+	}
 	return true, nil
 }
 
-// Log calls the log package with sprintf parameters. It takes a context and at
-// some point will extract data from it.
-func (m *Manager) Log(_ context.Context, message string, params ...any) {
-	log.Printf(message+"\n", params...)
+// labelSet returns the lower-cased labels currently set on a PR.
+func (m *Manager) labelSet(ctx context.Context, pr *PullRequest) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		labels, resp, err := m.client.Issues.ListLabelsByIssue(ctx, pr.Owner, pr.Repo, pr.Number, opt)
+		if err != nil {
+			return nil, fmt.Errorf("listing labels for PR %d: %w", pr.Number, err)
+		}
+		for _, l := range labels {
+			out[strings.ToLower(l.GetName())] = struct{}{}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+// Log emits a log line via the clog logger carried on ctx.
+func (m *Manager) Log(ctx context.Context, message string, params ...any) {
+	clog.FromContext(ctx).InfoContext(ctx, fmt.Sprintf(message, params...))
 }

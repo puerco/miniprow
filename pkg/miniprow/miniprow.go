@@ -290,7 +290,14 @@ func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *githu
 		return fmt.Errorf("creating installation client: %w", err)
 	}
 
-	manager, err := pullrequest.NewManager(pullrequest.WithClient(client))
+	// Per-repo config loading is not yet wired; use defaults until
+	// the config fetcher lands.
+	cfg := config.Default()
+	manager, err := pullrequest.NewManager(
+		pullrequest.WithClient(client),
+		pullrequest.WithMergeMethod(cfg.Merge.Method),
+		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
+	)
 	if err != nil {
 		return fmt.Errorf("building PR manager: %w", err)
 	}
