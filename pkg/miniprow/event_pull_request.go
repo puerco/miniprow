@@ -6,10 +6,11 @@ package miniprow
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 
 	"github.com/google/go-github/v73/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
 
 // handlePullRequestEvent processes pull request events
@@ -21,8 +22,10 @@ func (a *App) handlePullRequestEvent(body []byte, w http.ResponseWriter, r *http
 		return
 	}
 
-	log.Printf("Received pull request event: action=%s, pr=%d, repo=%s",
+	a.Log(r.Context(), "Received pull request event: action=%s, pr=%d, repo=%s",
 		payload.GetAction(), payload.GetNumber(), payload.GetRepo().GetFullName())
+
+	a.dispatch(r.Context(), plugins.EventPullRequest, body)
 
 	switch payload.GetAction() {
 	case ActionOpened:

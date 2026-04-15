@@ -6,10 +6,11 @@ package miniprow
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 
 	"github.com/google/go-github/v73/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
 
 // handleCheckSuiteEvent processes check suite events
@@ -21,8 +22,10 @@ func (a *App) handleCheckSuiteEvent(body []byte, w http.ResponseWriter, r *http.
 		return
 	}
 
-	log.Printf("Received check suite event: action=%s, suite_id=%d, status=%s, repo=%s",
+	a.Log(r.Context(), "Received check suite event: action=%s, suite_id=%d, status=%s, repo=%s",
 		payload.GetAction(), payload.GetCheckSuite().GetID(), payload.GetCheckSuite().GetStatus(), payload.GetRepo().GetFullName())
+
+	a.dispatch(r.Context(), plugins.EventCheckSuite, body)
 
 	// TODO: Implement your check suite logic here
 	// Available actions include: completed, requested, rerequested
@@ -35,7 +38,7 @@ func (a *App) handleCheckSuiteEvent(body []byte, w http.ResponseWriter, r *http.
 	case ActionRerequested:
 		a.handleCheckSuiteRerequested(r.Context(), payload)
 	default:
-		log.Printf("Unhandled check suite action: %s", payload.GetAction())
+		a.Log(r.Context(), "Unhandled check suite action: %s", payload.GetAction())
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -55,6 +58,8 @@ func (a *App) handleCheckRunEvent(body []byte, w http.ResponseWriter, r *http.Re
 		payload.GetCheckRun().GetStatus(), payload.GetRepo().GetFullName(),
 	)
 
+	a.dispatch(r.Context(), plugins.EventCheckRun, body)
+
 	// TODO: Implement your check run logic here
 	// Available actions include: created, completed, requested_action, rerequested
 
@@ -68,7 +73,7 @@ func (a *App) handleCheckRunEvent(body []byte, w http.ResponseWriter, r *http.Re
 	case ActionRerequested:
 		a.handleCheckRunRerequested(r.Context(), payload)
 	default:
-		log.Printf("Unhandled check run action: %s", payload.GetAction())
+		a.Log(r.Context(), "Unhandled check run action: %s", payload.GetAction())
 	}
 
 	w.WriteHeader(http.StatusOK)
