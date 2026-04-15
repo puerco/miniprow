@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+// Package lgtm implements the /lgtm slash command.
+//
+// An "/lgtm" comment on a pull request causes miniprow to add the
+// "lgtm" label and "/lgtm cancel" removes it. Authors may not /lgtm
+// their own PRs unless LGTMConfig.AllowAuthor is true. Authorisation
+// is granted to org members, repo collaborators, and anyone listed as
+// an approver or reviewer in OWNERS.
+// Note that the OWNERS check will be implemented later when the OWNERS
+// support is wired in. For now the plugin relies solely on the collaborators.
+package lgtm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/chainguard-dev/clog"
+	"github.com/google/go-github/v73/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/commands"
+	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
+)
+
+// Label is the GitHub label the plugin applies on a successful /lgtm.
+const Label = "lgtm"
+
+// Name is the plugin's registry identifier.
+const Name = "lgtm"
+
+// Plugin implements plugins.Plugin.
+type Plugin struct {
+	factory plugins.ClientFactory
+}
+
+// New returns an lgtm plugin bound to the provided client factory.
+func New(factory plugins.ClientFactory) *Plugin {
+	return &Plugin{factory: factory}
+}
+
+// Name implements plugins.Plugin.
+func (*Plugin) Name() string { return Name }
+
+// Handles implements plugins.Plugin.
+func (*Plugin) Handles(t plugins.EventType) bool {
+	return t == plugins.EventIssueComment
+}
+
+// Handle implements plugins.Plugin.
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	ic := ev.IssueComment
+	if ic == nil {
+		return errors.New("issue comment payload missing")
+	}
+	if !ic.GetIssue().IsPullRequest() {
+		return nil
+	}
+	if ic.GetAction() != "created" && ic.GetAction() != "edited" {
+		return nil
+	}
+
+	cmds := commands.Parse(ic.GetComment().GetBody())
+	var cmd *commands.Command
+	for i := range cmds {
+		if cmds[i].Name == Name {
+			cmd = &cmds[i]
+			break
+		}
+	}
+	if cmd == nil {
+		return nil
+	}
+
+	log := clog.FromContext(ctx).With(
+		"repo", ic.GetRepo().GetFullName(),
+		"pr", ic.GetIssue().GetNumber(),
+		"commenter", ic.GetComment().GetUser().GetLogin(),
+	)
+	ctx = clog.WithLogger(ctx, log)
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	owner := ic.GetRepo().GetOwner().GetLogin()
+	repo := ic.GetRepo().GetName()
+	number := ic.GetIssue().GetNumber()
+	commenter := ic.GetComment().GetUser().GetLogin()
+	author := ic.GetIssue().GetUser().GetLogin()
+
+	authorised, reason, err := p.authorise(ctx, client, owner, repo, commenter, author, cfg.LGTM)
+	if err != nil {
+		return fmt.Errorf("authorising commenter: %w", err)
+	}
+	if !authorised {
+		log.InfoContext(ctx, "rejecting /lgtm", "reason", reason)
+		return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: %s", commenter, reason))
+	}
+
+	if cmd.Cancel {
+		return removeLabel(ctx, client, owner, repo, number, Label)
+	}
+	return addLabel(ctx, client, owner, repo, number, Label)
+}
+
+// authorise returns (ok, reason, err). reason is used in the comment
+// posted back to the user when ok is false.
+func (p *Plugin) authorise(
+	ctx context.Context,
+	client *github.Client,
+	owner, repo, commenter, author string,
+	cfg config.LGTMConfig,
+) (ok bool, reason string, err error) {
+	if commenter == "" {
+		return false, "cannot determine commenter", nil
+	}
+	if !cfg.AllowAuthor && equalFoldNonEmpty(commenter, author) {
+		return false, "you may not /lgtm your own pull request", nil
+	}
+
+	// Repo collaborator check covers both direct collaborators and org
+	// members with access to the repo.
+	isCollab, _, err := client.Repositories.IsCollaborator(ctx, owner, repo, commenter)
+	if err != nil {
+		return false, "", fmt.Errorf("checking collaborator status: %w", err)
+	}
+	if isCollab {
+		return true, "", nil
+	}
+
+	// TODO: fall back to OWNERS membership once the OWNERS fetcher is
+	// wired in. For now, non-collaborators are rejected.
+	return false, "only repository collaborators may /lgtm", nil
+}
+
+func addLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {
+	_, resp, err := client.Issues.AddLabelsToIssue(ctx, owner, repo, number, []string{label})
+	if err != nil {
+		return fmt.Errorf("adding %q label: %w", label, err)
+	}
+	if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("adding %q label: unexpected status %d", label, resp.StatusCode)
+	}
+	return nil
+}
+
+func removeLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {
+	resp, err := client.Issues.RemoveLabelForIssue(ctx, owner, repo, number, label)
+	// 404 means the label was already absent — treat as success.
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("removing %q label: %w", label, err)
+	}
+	return nil
+}
+
+func postComment(ctx context.Context, client *github.Client, owner, repo string, number int, body string) error {
+	_, _, err := client.Issues.CreateComment(ctx, owner, repo, number, &github.IssueComment{Body: github.Ptr(body)})
+	if err != nil {
+		return fmt.Errorf("posting comment: %w", err)
+	}
+	return nil
+}
+
+func equalFoldNonEmpty(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return strings.EqualFold(a, b)
+}
