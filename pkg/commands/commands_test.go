@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+package commands
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestParse(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want []Command
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: nil,
+		},
+		{
+			name: "single lgtm",
+			in:   "/lgtm",
+			want: []Command{{Name: "lgtm", Line: 1}},
+		},
+		{
+			name: "lgtm with leading whitespace",
+			in:   "   /lgtm   ",
+			want: []Command{{Name: "lgtm", Line: 1}},
+		},
+		{
+			name: "cancel",
+			in:   "/lgtm cancel",
+			want: []Command{{Name: "lgtm", Cancel: true, Line: 1}},
+		},
+		{
+			name: "cancel case-insensitive",
+			in:   "/approve CANCEL",
+			want: []Command{{Name: "approve", Cancel: true, Line: 1}},
+		},
+		{
+			name: "multiple commands",
+			in:   "/lgtm\nthanks!\n/approve",
+			want: []Command{
+				{Name: "lgtm", Line: 1},
+				{Name: "approve", Line: 3},
+			},
+		},
+		{
+			name: "ignores quoted",
+			in:   "> /lgtm\n/approve",
+			want: []Command{{Name: "approve", Line: 2}},
+		},
+		{
+			name: "only first token on line must be a slash",
+			in:   "nope /lgtm\n/approve",
+			want: []Command{{Name: "approve", Line: 2}},
+		},
+		{
+			name: "args preserved",
+			in:   "/assign @alice @bob",
+			want: []Command{{
+				Name: "assign",
+				Args: []string{"@alice", "@bob"},
+				Line: 1,
+			}},
+		},
+		{
+			name: "args with cancel stripped",
+			in:   "/approve no-issue cancel",
+			want: []Command{{
+				Name:   "approve",
+				Args:   []string{"no-issue"},
+				Cancel: true,
+				Line:   1,
+			}},
+		},
+		{
+			name: "bare slash ignored",
+			in:   "/\n/lgtm",
+			want: []Command{{Name: "lgtm", Line: 2}},
+		},
+		{
+			name: "invalid name ignored",
+			in:   "/1bad\n/ok",
+			want: []Command{{Name: "ok", Line: 2}},
+		},
+		{
+			name: "dashes and underscores allowed",
+			in:   "/ok-to-test\n/some_cmd",
+			want: []Command{
+				{Name: "ok-to-test", Line: 1},
+				{Name: "some_cmd", Line: 2},
+			},
+		},
+		{
+			name: "name lowercased",
+			in:   "/LGTM",
+			want: []Command{{Name: "lgtm", Line: 1}},
+		},
+		{
+			name: "crlf line endings",
+			in:   "/lgtm\r\n/approve\r\n",
+			want: []Command{
+				{Name: "lgtm", Line: 1},
+				{Name: "approve", Line: 2},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := Parse(tc.in)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Parse(%q)\n got: %#v\nwant: %#v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
