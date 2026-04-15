@@ -6,7 +6,6 @@ package miniprow
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 
 	"github.com/google/go-github/v73/github"
@@ -21,7 +20,7 @@ func (a *App) handleInstallationEvent(body []byte, w http.ResponseWriter, r *htt
 		return
 	}
 
-	log.Printf("Received installation event: action=%s, installation_id=%d, account=%s (%s)",
+	a.Log(r.Context(), "Received installation event: action=%s, installation_id=%d, account=%s (%s)",
 		payload.GetAction(), payload.GetInstallation().GetID(),
 		payload.GetInstallation().GetAccount().GetLogin(), payload.GetInstallation().GetAccount().GetType(),
 	)
@@ -53,7 +52,7 @@ func (a *App) handleInstallationRepositoriesEvent(body []byte, w http.ResponseWr
 		return
 	}
 
-	log.Printf("Received installation repositories event: action=%s, installation_id=%d, added=%d, removed=%d",
+	a.Log(r.Context(), "Received installation repositories event: action=%s, installation_id=%d, added=%d, removed=%d",
 		payload.GetAction(), payload.GetInstallation().GetID(), len(payload.RepositoriesAdded), len(payload.RepositoriesRemoved))
 
 	// TODO: Implement your installation repositories logic here
@@ -65,7 +64,7 @@ func (a *App) handleInstallationRepositoriesEvent(body []byte, w http.ResponseWr
 	case "removed":
 		a.handleInstallationRepositoriesRemoved(r.Context(), payload)
 	default:
-		log.Printf("Unhandled installation repositories action: %s", payload.GetAction())
+		a.Log(r.Context(), "Unhandled installation repositories action: %s", payload.GetAction())
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -112,7 +111,7 @@ func (a *App) handleInstallationRepositoriesAdded(ctx context.Context, payload *
 	a.Log(ctx, "TODO: Handle installation repositories added - installation_id=%d, repositories=%d",
 		payload.Installation.ID, len(payload.RepositoriesAdded))
 	for _, repo := range payload.RepositoriesAdded {
-		log.Printf("  - Added repository: %s", repo.GetFullName())
+		a.Log(ctx, "  - Added repository: %s", repo.GetFullName())
 	}
 	// Add your logic here
 	// Use case: Initialize app for new repositories, setup webhooks, scan existing PRs
@@ -122,7 +121,7 @@ func (a *App) handleInstallationRepositoriesRemoved(ctx context.Context, payload
 	a.Log(ctx, "TODO: Handle installation repositories removed - installation_id=%d, repositories=%d",
 		payload.GetInstallation().GetID(), len(payload.RepositoriesRemoved))
 	for _, repo := range payload.RepositoriesRemoved {
-		a.Log(ctx, "  - Removed repository: %s", repo.FullName)
+		a.Log(ctx, "  - Removed repository: %s", repo.GetFullName())
 	}
 	// Add your logic here
 	// Use case: Cleanup app data for removed repositories, remove webhooks

@@ -9,26 +9,32 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/chainguard-dev/clog"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/go-github/v73/github"
 	"github.com/gorilla/mux"
 
+	"github.com/carabiner-dev/miniprow/pkg/config"
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 )
 
 // App represents the GitHub application
 type App struct {
-	config *options.Config
-	client *http.Client
+	config   *options.Config
+	client   *http.Client
+	registry *plugins.Registry
 }
 
 // New creates a new GitHub app instance
@@ -39,9 +45,21 @@ func New() (*App, error) {
 	}
 
 	return &App{
-		config: conf,
-		client: &http.Client{Timeout: 30 * time.Second},
+		config:   conf,
+		client:   &http.Client{Timeout: 30 * time.Second},
+		registry: plugins.NewRegistry(),
 	}, nil
+}
+
+// RegisterPlugin adds a plugin to the app's dispatch registry.
+func (a *App) RegisterPlugin(p plugins.Plugin) error {
+	return a.registry.Register(p)
+}
+
+// baseLogger returns a process-wide logger. Keeps log lines structured
+// and sends everything to stderr.
+func baseLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
 }
 
 // Start kickstarts the server to start serving requests
@@ -55,7 +73,8 @@ func (a *App) Start() error {
 	router.HandleFunc("/webhook", a.webhookHandler).Methods("POST")
 	router.HandleFunc("/healthz", a.healthHandler).Methods("GET")
 
-	a.Log(context.Background(), "Starting GitHub App on port %s", a.config.Port)
+	ctx := clog.WithLogger(context.Background(), clog.New(baseLogger().Handler()))
+	clog.FromContext(ctx).InfoContext(ctx, "starting GitHub App", "port", a.config.Port)
 
 	// Launch the server
 	server := &http.Server{
@@ -117,29 +136,36 @@ func (a *App) verifySignature(payload []byte, signature string) bool {
 
 // webhookHandler handles incoming GitHub webhooks
 func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
+	eventType := r.Header.Get("X-Github-Event")
+	deliveryID := r.Header.Get("X-Github-Delivery")
+	log := clog.New(baseLogger().Handler()).With("event", eventType, "delivery", deliveryID)
+	ctx := clog.WithLogger(r.Context(), log)
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Read the request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		log.Printf("Error reading request body: %v", err)
+		log.ErrorContext(ctx, "reading request body", "err", err)
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
 
-	// Verify webhook signature
 	signature := r.Header.Get("X-Hub-Signature-256")
 	if !a.verifySignature(body, signature) {
-		a.Log(r.Context(), "Invalid webhook signature")
+		log.WarnContext(ctx, "invalid webhook signature")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// Route to appropriate handler from the event header
-	switch r.Header.Get("X-Github-Event") {
+	r = r.WithContext(ctx)
+
+	// Legacy per-type handlers still run; plugins additionally receive
+	// the event via the registry. The legacy handlers will be removed
+	// as plugins absorb their responsibilities.
+	switch eventType {
 	case "pull_request":
 		a.handlePullRequestEvent(body, w, r)
 	case "issue_comment":
@@ -148,21 +174,96 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		a.handleCheckSuiteEvent(body, w, r)
 	case "check_run":
 		a.handleCheckRunEvent(body, w, r)
+	case "push":
+		a.handlePushEvent(body, w, r)
 	case "installation":
 		a.handleInstallationEvent(body, w, r)
 	case "installation_repositories":
 		a.handleInstallationRepositoriesEvent(body, w, r)
 	default:
-		log.Printf("Unhandled event type: %s", r.Header.Get("X-Github-Event"))
+		log.InfoContext(ctx, "unhandled event type")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("Event received but not handled")) //nolint:gosec,errcheck
 	}
 }
 
-// Log calls the log package with sprintf parameters. It takes a context and at
-// some point will extract data from it.
-func (a *App) Log(_ context.Context, message string, params ...any) {
-	log.Printf(message+"\n", params...)
+// Log is a compatibility shim for legacy handlers. Prefer using
+// clog.FromContext(ctx) directly in new code.
+func (a *App) Log(ctx context.Context, message string, params ...any) {
+	clog.FromContext(ctx).InfoContext(ctx, fmt.Sprintf(message, params...))
+}
+
+// dispatch decodes a webhook payload into a plugin event and routes it
+// through the registry. Per-repo `.miniprow.yaml` loading is not yet
+// wired; for now every repo gets the default config.
+func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []byte) {
+	ev := &Event{Type: eventType}
+	if err := ev.decode(body); err != nil {
+		clog.FromContext(ctx).ErrorContext(ctx, "decoding event", "err", err)
+		return
+	}
+	a.registry.Dispatch(ctx, ev.toPluginEvent(), config.Default())
+}
+
+// Event is an intermediate holder while we decode the webhook body.
+type Event struct {
+	Type plugins.EventType
+	pr   *github.PullRequestEvent
+	ic   *github.IssueCommentEvent
+	cs   *github.CheckSuiteEvent
+	cr   *github.CheckRunEvent
+	push *github.PushEvent
+	inst int64
+}
+
+func (e *Event) decode(body []byte) error {
+	switch e.Type {
+	case plugins.EventPullRequest:
+		e.pr = &github.PullRequestEvent{}
+		if err := json.Unmarshal(body, e.pr); err != nil {
+			return err
+		}
+		e.inst = e.pr.GetInstallation().GetID()
+	case plugins.EventIssueComment:
+		e.ic = &github.IssueCommentEvent{}
+		if err := json.Unmarshal(body, e.ic); err != nil {
+			return err
+		}
+		e.inst = e.ic.GetInstallation().GetID()
+	case plugins.EventCheckSuite:
+		e.cs = &github.CheckSuiteEvent{}
+		if err := json.Unmarshal(body, e.cs); err != nil {
+			return err
+		}
+		e.inst = e.cs.GetInstallation().GetID()
+	case plugins.EventCheckRun:
+		e.cr = &github.CheckRunEvent{}
+		if err := json.Unmarshal(body, e.cr); err != nil {
+			return err
+		}
+		e.inst = e.cr.GetInstallation().GetID()
+	case plugins.EventPush:
+		e.push = &github.PushEvent{}
+		if err := json.Unmarshal(body, e.push); err != nil {
+			return err
+		}
+		e.inst = e.push.GetInstallation().GetID()
+	default:
+		return fmt.Errorf("unsupported event type %q", e.Type)
+	}
+	return nil
+}
+
+func (e *Event) toPluginEvent() *plugins.Event {
+	return &plugins.Event{
+		Type:         e.Type,
+		Installation: e.inst,
+		PullRequest:  e.pr,
+		IssueComment: e.ic,
+		CheckSuite:   e.cs,
+		CheckRun:     e.cr,
+		Push:         e.push,
+	}
 }
 
 // CheckPullRequest builds a PR manager and uses it to merge it if it's conditions

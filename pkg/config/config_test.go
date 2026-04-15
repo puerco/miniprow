@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestParseEmptyYieldsDefaults(t *testing.T) {
+	t.Parallel()
+
+	for _, in := range [][]byte{nil, {}, []byte("\n")} {
+		got, err := Parse(in)
+		if err != nil {
+			t.Fatalf("Parse(%q) err: %v", string(in), err)
+		}
+		if !reflect.DeepEqual(got, Default()) {
+			t.Fatalf("Parse(%q)\n got: %#v\nwant: %#v", string(in), got, Default())
+		}
+	}
+}
+
+func TestParseOverrides(t *testing.T) {
+	t.Parallel()
+
+	in := []byte(`
+plugins: [lgtm]
+required_labels: [lgtm]
+lgtm:
+  allow_author: true
+merge:
+  method: squash
+`)
+	got, err := Parse(in)
+	if err != nil {
+		t.Fatalf("Parse err: %v", err)
+	}
+	want := &Config{
+		Plugins:        []string{"lgtm"},
+		RequiredLabels: []string{"lgtm"},
+		LGTM:           LGTMConfig{AllowAuthor: true},
+		Merge:          MergeConfig{Method: MergeMethodSquash},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestParsePartialKeepsDefaults(t *testing.T) {
+	t.Parallel()
+
+	got, err := Parse([]byte("lgtm:\n  allow_author: true\n"))
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !got.LGTM.AllowAuthor {
+		t.Fatalf("allow_author not set")
+	}
+	if got.Merge.Method != MergeMethodMerge {
+		t.Fatalf("merge method = %q, want default %q", got.Merge.Method, MergeMethodMerge)
+	}
+	if len(got.Plugins) == 0 || len(got.RequiredLabels) == 0 {
+		t.Fatalf("defaults missing: %#v", got)
+	}
+}
+
+func TestParseInvalidMergeMethod(t *testing.T) {
+	t.Parallel()
+
+	_, err := Parse([]byte("merge:\n  method: fast-forward\n"))
+	if err == nil {
+		t.Fatal("expected error for invalid merge method")
+	}
+}
+
+func TestParseMalformedYAML(t *testing.T) {
+	t.Parallel()
+
+	_, err := Parse([]byte("plugins: [lgtm\n"))
+	if err == nil {
+		t.Fatal("expected yaml error")
+	}
+}
+
+func TestHasPlugin(t *testing.T) {
+	t.Parallel()
+
+	c := Default()
+	if !c.HasPlugin("lgtm") {
+		t.Fatal("expected lgtm in defaults")
+	}
+	if c.HasPlugin("does-not-exist") {
+		t.Fatal("unexpected match")
+	}
+}
+
+func TestExplicitEmptyListOverridesDefault(t *testing.T) {
+	t.Parallel()
+
+	got, err := Parse([]byte("plugins: []\nrequired_labels: []\n"))
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(got.Plugins) != 0 {
+		t.Fatalf("plugins: %v", got.Plugins)
+	}
+	if len(got.RequiredLabels) != 0 {
+		t.Fatalf("required_labels: %v", got.RequiredLabels)
+	}
+}
