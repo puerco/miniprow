@@ -8,9 +8,11 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/jferrl/go-githubauth v1.2.0
 	golang.org/x/oauth2 v0.30.0
+	sigs.k8s.io/yaml v1.6.0
 )
 
 require (
 	github.com/google/go-github/v69 v69.0.0 // indirect
 	github.com/google/go-querystring v1.1.0 // indirect
+	go.yaml.in/yaml/v2 v2.4.2 // indirect
 )
