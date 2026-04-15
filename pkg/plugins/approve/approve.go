@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+// Package approve implements the /approve slash command. An "/approve"
+// comment on a pull request causes miniprow to add the "approved"
+// label, provided the commenter is listed as an approver in the OWNERS
+// tree for the set of files changed by the PR. "/approve cancel"
+// removes the label.
+//
+// OWNERS are always read from the repository's main branch. A PR author
+// may not approve their own PR.
+package approve
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/chainguard-dev/clog"
+	"github.com/google/go-github/v73/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/commands"
+	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/owners"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
+)
+
+// Label is the GitHub label applied on a successful /approve.
+const Label = "approved"
+
+// Name is the plugin's registry identifier.
+const Name = "approve"
+
+// TreeProvider yields an OWNERS Tree for a repository. The approve
+// plugin depends on this narrow interface so the fetcher/cache can be
+// swapped in tests.
+type TreeProvider interface {
+	Tree(ctx context.Context, owner, repo string) (*owners.Tree, error)
+}
+
+// Plugin implements plugins.Plugin.
+type Plugin struct {
+	factory plugins.ClientFactory
+	trees   TreeProvider
+}
+
+// New returns an approve plugin bound to the client factory and the
+// OWNERS tree provider.
+func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
+	return &Plugin{factory: factory, trees: trees}
+}
+
+// Name implements plugins.Plugin.
+func (*Plugin) Name() string { return Name }
+
+// Handles implements plugins.Plugin.
+func (*Plugin) Handles(t plugins.EventType) bool {
+	return t == plugins.EventIssueComment
+}
+
+// Handle implements plugins.Plugin.
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config) error {
+	ic := ev.IssueComment
+	if ic == nil {
+		return errors.New("issue comment payload missing")
+	}
+	if !ic.GetIssue().IsPullRequest() {
+		return nil
+	}
+	if ic.GetAction() != "created" && ic.GetAction() != "edited" {
+		return nil
+	}
+
+	cmds := commands.Parse(ic.GetComment().GetBody())
+	var cmd *commands.Command
+	for i := range cmds {
+		if cmds[i].Name == Name {
+			cmd = &cmds[i]
+			break
+		}
+	}
+	if cmd == nil {
+		return nil
+	}
+
+	owner := ic.GetRepo().GetOwner().GetLogin()
+	repo := ic.GetRepo().GetName()
+	number := ic.GetIssue().GetNumber()
+	commenter := ic.GetComment().GetUser().GetLogin()
+	author := ic.GetIssue().GetUser().GetLogin()
+
+	log := clog.FromContext(ctx).With(
+		"repo", owner+"/"+repo,
+		"pr", number,
+		"commenter", commenter,
+	)
+	ctx = clog.WithLogger(ctx, log)
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	if strings.EqualFold(commenter, author) {
+		return reject(ctx, client, owner, repo, number, commenter, "you may not /approve your own pull request")
+	}
+
+	// Fetch PR changed files and the OWNERS tree. Both must agree that
+	// the commenter is an approver of every changed path.
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(paths) == 0 {
+		return reject(ctx, client, owner, repo, number, commenter, "unable to determine changed files")
+	}
+
+	tree, err := p.trees.Tree(ctx, owner, repo)
+	if err != nil {
+		return fmt.Errorf("loading OWNERS tree: %w", err)
+	}
+
+	approvers := tree.ApproversForPaths(paths)
+	if !containsFold(approvers, commenter) {
+		return reject(ctx, client, owner, repo, number, commenter,
+			"you are not listed as an approver in OWNERS for the changed files")
+	}
+
+	if cmd.Cancel {
+		return removeLabel(ctx, client, owner, repo, number, Label)
+	}
+	return addLabel(ctx, client, owner, repo, number, Label)
+}
+
+func listChangedFiles(ctx context.Context, client *github.Client, owner, repo string, number int) ([]string, error) {
+	var out []string
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		files, resp, err := client.PullRequests.ListFiles(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if name := f.GetFilename(); name != "" {
+				out = append(out, name)
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func containsFold(set []string, needle string) bool {
+	for _, s := range set {
+		if strings.EqualFold(s, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func reject(ctx context.Context, client *github.Client, owner, repo string, number int, commenter, reason string) error {
+	clog.FromContext(ctx).InfoContext(ctx, "rejecting /approve", "reason", reason)
+	_, _, err := client.Issues.CreateComment(ctx, owner, repo, number, &github.IssueComment{
+		Body: github.Ptr(fmt.Sprintf("@%s: %s", commenter, reason)),
+	})
+	if err != nil {
+		return fmt.Errorf("posting comment: %w", err)
+	}
+	return nil
+}
+
+func addLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {
+	_, resp, err := client.Issues.AddLabelsToIssue(ctx, owner, repo, number, []string{label})
+	if err != nil {
+		return fmt.Errorf("adding %q label: %w", label, err)
+	}
+	if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("adding %q label: unexpected status %d", label, resp.StatusCode)
+	}
+	return nil
+}
+
+func removeLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {
+	resp, err := client.Issues.RemoveLabelForIssue(ctx, owner, repo, number, label)
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("removing %q label: %w", label, err)
+	}
+	return nil
+}
