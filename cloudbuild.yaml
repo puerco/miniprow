@@ -28,8 +28,10 @@ steps:
         # Install ko
         go install github.com/google/ko@latest
 
-        # Run make images-push
-        make images-push
+        # Build and push multi-arch image
+        ko build ./cmd/server \
+          --bare \
+          --platform=linux/amd64,linux/arm64
     env:
       - 'KO_DOCKER_REPO=${_KO_DOCKER_REPO}'
       - 'GOPROXY=https://proxy.golang.org,direct'
