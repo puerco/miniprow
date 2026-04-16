@@ -1,0 +1,16 @@
+# Base image to use
+defaultBaseImage: cgr.dev/chainguard/static:latest
+
+# Build configuration
+builds:
+  - id: miniprow
+    main: .
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/carabiner-dev/miniprow/internal/cmd.Version={{.Env.VERSION}}
+      - -X github.com/carabiner-dev/miniprow/internal/cmd.GitCommit={{.Env.GIT_COMMIT}}
+      - -X github.com/carabiner-dev/miniprow/internal/cmd.BuildDate={{.Env.BUILD_DATE}}
