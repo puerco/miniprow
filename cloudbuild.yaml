@@ -26,7 +26,8 @@ steps:
         export PATH="$$GOPATH/bin:$$PATH"
 
         # Install ko
-        go install github.com/google/ko@latest
+        KO_VERSION=0.18.1
+        curl -sSfL "https://github.com/ko-build/ko/releases/download/v$${KO_VERSION}/ko_$${KO_VERSION}_Linux_x86_64.tar.gz" | tar -xzf - -C /usr/local/bin ko
 
         # Build and push multi-arch image
         ko build ./cmd/server \
