@@ -34,7 +34,7 @@ steps:
           --bare \
           --platform=linux/amd64,linux/arm64
     env:
-      - 'KO_DOCKER_REPO=${_KO_DOCKER_REPO}'
+      - 'KO_DOCKER_REPO=${_REGISTRY}'
       - 'GOPROXY=https://proxy.golang.org,direct'
 
 options:
@@ -43,4 +43,4 @@ options:
 timeout: '1200s'  # 20 minutes
 
 substitutions:
-  _KO_DOCKER_REPO: ''  # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
+  _REGISTRY: ''  # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
