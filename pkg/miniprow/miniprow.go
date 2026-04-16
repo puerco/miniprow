@@ -28,10 +28,10 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
 	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/approve"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/lgtm"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/stalelgtm"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
+	"github.com/carabiner-dev/miniprow/plugins/approve"
+	"github.com/carabiner-dev/miniprow/plugins/lgtm"
+	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
 )
 
 // cacheTTL is the fallback expiry for per-repo config and OWNERS
