@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 const envVarsPrefix = "MINIPROW"
@@ -65,8 +66,8 @@ func (c *Config) Load() error {
 	if p := os.Getenv(envVarsPrefix + "_PORT"); p != "" {
 		c.Port = p
 	}
-	c.WebhookSecret = os.Getenv(envVarsPrefix + "_WEBHOOK_SECRET")
-	c.AppID = os.Getenv(envVarsPrefix + "_APP_ID")
+	c.WebhookSecret = strings.TrimSpace(os.Getenv(envVarsPrefix + "_WEBHOOK_SECRET"))
+	c.AppID = strings.TrimSpace(os.Getenv(envVarsPrefix + "_APP_ID"))
 
 	if c.KeyReader == nil {
 		return errors.New("no key reader defined, unable to read private key")

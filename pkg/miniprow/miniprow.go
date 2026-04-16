@@ -168,10 +168,7 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	log := clog.New(baseLogger().Handler()).With("event", eventType, "delivery", deliveryID)
 	ctx := clog.WithLogger(r.Context(), log)
 
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+	log.InfoContext(ctx, "webhook received")
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
