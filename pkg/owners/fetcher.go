@@ -13,16 +13,22 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 )
+
+// ClientFactory yields an installation-scoped GitHub client. Declared
+// locally to keep this package import-cycle free.
+type ClientFactory interface {
+	InstallationClient(ctx context.Context, installID int64) (*github.Client, error)
+}
 
 // Fetcher loads OWNERS and OWNERS_ALIASES files from a repository's
 // main branch and caches the resulting Tree per repo.
 // The cache can be invalidated by calling Invalidate (wired to push
 // events on the main branch) and by a TTL fallback.
 type Fetcher struct {
-	client *github.Client
-	ttl    time.Duration
+	factory ClientFactory
+	ttl     time.Duration
 
 	mu    sync.Mutex
 	cache map[string]*cacheEntry // key = "owner/repo"
@@ -33,13 +39,13 @@ type cacheEntry struct {
 	fetched time.Time
 }
 
-// NewFetcher returns a Fetcher using the given installation-scoped
-// client. ttl <= 0 disables the time-based expiry.
-func NewFetcher(client *github.Client, ttl time.Duration) *Fetcher {
+// NewFetcher returns a Fetcher using the given client factory.
+// ttl <= 0 disables the time-based expiry.
+func NewFetcher(factory ClientFactory, ttl time.Duration) *Fetcher {
 	return &Fetcher{
-		client: client,
-		ttl:    ttl,
-		cache:  map[string]*cacheEntry{},
+		factory: factory,
+		ttl:     ttl,
+		cache:   map[string]*cacheEntry{},
 	}
 }
 
@@ -52,7 +58,7 @@ func (f *Fetcher) Invalidate(owner, repo string) {
 
 // Tree returns the cached Tree for owner/repo, fetching and parsing
 // OWNERS files from the main branch on miss or TTL expiry.
-func (f *Fetcher) Tree(ctx context.Context, owner, repo string) (*Tree, error) {
+func (f *Fetcher) Tree(ctx context.Context, installID int64, owner, repo string) (*Tree, error) {
 	key := owner + "/" + repo
 
 	f.mu.Lock()
@@ -62,7 +68,12 @@ func (f *Fetcher) Tree(ctx context.Context, owner, repo string) (*Tree, error) {
 	}
 	f.mu.Unlock()
 
-	tree, err := f.fetch(ctx, owner, repo)
+	client, err := f.factory.InstallationClient(ctx, installID)
+	if err != nil {
+		return nil, fmt.Errorf("creating installation client: %w", err)
+	}
+
+	tree, err := f.fetch(ctx, client, owner, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -73,15 +84,15 @@ func (f *Fetcher) Tree(ctx context.Context, owner, repo string) (*Tree, error) {
 	return tree, nil
 }
 
-func (f *Fetcher) fetch(ctx context.Context, owner, repo string) (*Tree, error) {
-	ref := "" // empty string tells the GitHub API to use the default branch
+func (f *Fetcher) fetch(ctx context.Context, client *github.Client, owner, repo string) (*Tree, error) {
+	ref := "" // empty string = default branch
 
-	aliases, err := f.fetchAliases(ctx, owner, repo, ref)
+	aliases, err := fetchAliases(ctx, client, owner, repo, ref)
 	if err != nil {
 		return nil, err
 	}
 
-	files, err := f.fetchAllOwners(ctx, owner, repo, ref, "")
+	files, err := fetchAllOwners(ctx, client, owner, repo, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -89,21 +100,21 @@ func (f *Fetcher) fetch(ctx context.Context, owner, repo string) (*Tree, error) 
 	return NewTree(files, aliases)
 }
 
-func (f *Fetcher) fetchAliases(ctx context.Context, owner, repo, ref string) (*AliasFile, error) {
-	data, err := f.getFile(ctx, owner, repo, "OWNERS_ALIASES", ref)
+func fetchAliases(ctx context.Context, client *github.Client, owner, repo, ref string) (*AliasFile, error) {
+	data, err := getFile(ctx, client, owner, repo, "OWNERS_ALIASES", ref)
 	if err != nil {
 		return nil, err
 	}
 	return ParseAliases(data)
 }
 
-// fetchAllOwners walks the repository tree from dir downwards and
-// returns every OWNERS file found. The root of the walk is dir = "".
-func (f *Fetcher) fetchAllOwners(ctx context.Context, owner, repo, ref, dir string) (map[string]*File, error) {
+// fetchAllOwners walks the repository tree from the root downwards and
+// returns every OWNERS file found.
+func fetchAllOwners(ctx context.Context, client *github.Client, owner, repo, ref string) (map[string]*File, error) {
 	out := map[string]*File{}
 	var walk func(d string) error
 	walk = func(d string) error {
-		_, contents, _, err := f.client.Repositories.GetContents(ctx, owner, repo, d, &github.RepositoryContentGetOptions{Ref: ref})
+		_, contents, _, err := client.Repositories.GetContents(ctx, owner, repo, d, &github.RepositoryContentGetOptions{Ref: ref})
 		if err != nil {
 			var errResp *github.ErrorResponse
 			if errors.As(err, &errResp) && errResp.Response != nil && errResp.Response.StatusCode == http.StatusNotFound {
@@ -116,7 +127,7 @@ func (f *Fetcher) fetchAllOwners(ctx context.Context, owner, repo, ref, dir stri
 			switch entry.GetType() {
 			case "file":
 				if name == "OWNERS" {
-					data, err := f.getFile(ctx, owner, repo, path.Join(d, name), ref)
+					data, err := getFile(ctx, client, owner, repo, path.Join(d, name), ref)
 					if err != nil {
 						return err
 					}
@@ -127,8 +138,6 @@ func (f *Fetcher) fetchAllOwners(ctx context.Context, owner, repo, ref, dir stri
 					out[cleanDir(d)] = file
 				}
 			case "dir":
-				// Skip hidden directories (e.g. .git) to keep the walk
-				// bounded and avoid surprises.
 				if strings.HasPrefix(name, ".") {
 					continue
 				}
@@ -139,7 +148,7 @@ func (f *Fetcher) fetchAllOwners(ctx context.Context, owner, repo, ref, dir stri
 		}
 		return nil
 	}
-	if err := walk(dir); err != nil {
+	if err := walk(""); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -147,9 +156,13 @@ func (f *Fetcher) fetchAllOwners(ctx context.Context, owner, repo, ref, dir stri
 
 // getFile reads a single file at path p on ref. Returns nil, nil when
 // the file is absent.
-func (f *Fetcher) getFile(ctx context.Context, owner, repo, p, ref string) ([]byte, error) {
-	file, _, resp, err := f.client.Repositories.GetContents(ctx, owner, repo, p, &github.RepositoryContentGetOptions{Ref: ref})
+func getFile(ctx context.Context, client *github.Client, owner, repo, p, ref string) ([]byte, error) {
+	file, _, resp, err := client.Repositories.GetContents(ctx, owner, repo, p, &github.RepositoryContentGetOptions{Ref: ref})
 	if err != nil {
+		var errResp *github.ErrorResponse
+		if errors.As(err, &errResp) && errResp.Response != nil && errResp.Response.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			return nil, nil
 		}

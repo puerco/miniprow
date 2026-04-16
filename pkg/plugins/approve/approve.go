@@ -19,7 +19,7 @@ import (
 	"strings"
 
 	"github.com/chainguard-dev/clog"
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 
 	"github.com/carabiner-dev/miniprow/pkg/commands"
 	"github.com/carabiner-dev/miniprow/pkg/config"
@@ -37,7 +37,7 @@ const Name = "approve"
 // plugin depends on this narrow interface so the fetcher/cache can be
 // swapped in tests.
 type TreeProvider interface {
-	Tree(ctx context.Context, owner, repo string) (*owners.Tree, error)
+	Tree(ctx context.Context, installID int64, owner, repo string) (*owners.Tree, error)
 }
 
 // Plugin implements plugins.Plugin.
@@ -117,7 +117,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config
 		return reject(ctx, client, owner, repo, number, commenter, "unable to determine changed files")
 	}
 
-	tree, err := p.trees.Tree(ctx, owner, repo)
+	tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
 	if err != nil {
 		return fmt.Errorf("loading OWNERS tree: %w", err)
 	}

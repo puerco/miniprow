@@ -13,11 +13,18 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
+
+type stubTrees struct{ tree *owners.Tree }
+
+func (s *stubTrees) Tree(_ context.Context, _ int64, _, _ string) (*owners.Tree, error) {
+	return s.tree, nil
+}
 
 // ghServer is a tiny stub of the pieces of the GitHub REST API the
 // lgtm plugin touches.
@@ -28,6 +35,7 @@ type ghServer struct {
 	comments    []string
 	addErr      bool
 	labelStatus int
+	changed     []string
 
 	t *testing.T
 }
@@ -98,6 +106,20 @@ func (g *ghServer) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 
+	// ListFiles: GET /repos/{o}/{r}/pulls/{n}/files
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/files"):
+		type prFile struct {
+			Filename string `json:"filename"`
+		}
+		out := make([]prFile, 0, len(g.changed))
+		for _, f := range g.changed {
+			out = append(out, prFile{Filename: f})
+		}
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			g.t.Fatalf("encode: %v", err)
+		}
+		return
+
 	// CreateComment: POST /repos/{o}/{r}/issues/{n}/comments
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments"):
 		body, err := io.ReadAll(r.Body)
@@ -162,7 +184,7 @@ func newEvent(author, commenter, body string) *plugins.Event {
 func TestLGTMAddsLabelForCollaborator(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm"), config.Default())
 	if err != nil {
@@ -180,7 +202,7 @@ func TestLGTMCancelRemovesLabel(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
 	gh.labels[Label] = true
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm cancel"), config.Default())
 	if err != nil {
@@ -194,7 +216,7 @@ func TestLGTMCancelRemovesLabel(t *testing.T) {
 func TestLGTMRejectsSelfLGTM(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("alice", "alice", "/lgtm"), config.Default())
 	if err != nil {
@@ -211,7 +233,7 @@ func TestLGTMRejectsSelfLGTM(t *testing.T) {
 func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	cfg := config.Default()
 	cfg.LGTM.AllowAuthor = true
@@ -227,7 +249,7 @@ func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 func TestLGTMRejectsNonCollaborator(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("bob", "mallory", "/lgtm"), config.Default())
 	if err != nil {
@@ -244,7 +266,7 @@ func TestLGTMRejectsNonCollaborator(t *testing.T) {
 func TestLGTMIgnoresOtherCommands(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("bob", "alice", "/approve\njust looks good"), config.Default())
 	if err != nil {
@@ -258,7 +280,7 @@ func TestLGTMIgnoresOtherCommands(t *testing.T) {
 func TestLGTMIgnoresNonPRIssueComment(t *testing.T) {
 	t.Parallel()
 	_, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL})
+	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	ev := newEvent("bob", "alice", "/lgtm")
 	ev.IssueComment.Issue.PullRequestLinks = nil
@@ -267,9 +289,32 @@ func TestLGTMIgnoresNonPRIssueComment(t *testing.T) {
 	}
 }
 
+func TestLGTMAllowsOWNERSReviewer(t *testing.T) {
+	t.Parallel()
+	gh, srv := newGHServer(t, nil) // no collaborators
+	gh.changed = []string{"pkg/x.go"}
+
+	ownersFile, err := owners.ParseFile([]byte("reviewers: [Alice]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := owners.NewTree(map[string]*owners.File{"": ownersFile}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
+	if err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm"), config.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if !gh.labels[Label] {
+		t.Fatal("label should have been applied via OWNERS fallback")
+	}
+}
+
 func TestHandles(t *testing.T) {
 	t.Parallel()
-	p := New(&stubFactory{})
+	p := New(&stubFactory{}, nil)
 	if !p.Handles(plugins.EventIssueComment) {
 		t.Fatal("should handle issue_comment")
 	}

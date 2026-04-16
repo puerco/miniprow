@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 	"github.com/jferrl/go-githubauth"
 	"golang.org/x/oauth2"
 )
