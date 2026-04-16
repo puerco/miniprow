@@ -20,18 +20,18 @@ import (
 	"time"
 
 	"github.com/chainguard-dev/clog"
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/go-github/v84/github"
-	"github.com/gorilla/mux"
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
 	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/approve"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/lgtm"
-	"github.com/carabiner-dev/miniprow/pkg/plugins/stalelgtm"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
+	"github.com/carabiner-dev/miniprow/plugins/approve"
+	"github.com/carabiner-dev/miniprow/plugins/lgtm"
+	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
 )
 
 // cacheTTL is the fallback expiry for per-repo config and OWNERS
@@ -95,10 +95,10 @@ func (a *App) Start() error {
 		return fmt.Errorf("validating options: %w", err)
 	}
 
-	// Create the ruter to handle the calls
-	router := mux.NewRouter()
-	router.HandleFunc("/webhook", a.webhookHandler).Methods("POST")
-	router.HandleFunc("/healthz", a.healthHandler).Methods("GET")
+	// Create the router to handle the calls.
+	router := chi.NewRouter()
+	router.Post("/webhook", a.webhookHandler)
+	router.Get("/healthz", a.healthHandler)
 
 	ctx := clog.WithLogger(context.Background(), clog.New(baseLogger().Handler()))
 	clog.FromContext(ctx).InfoContext(ctx, "starting GitHub App", "port", a.config.Port)
