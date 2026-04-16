@@ -40,7 +40,7 @@ jobs:
           cache: false
 
       - name: Install ko
-        uses: ko-build/setup-ko@d006021bd0c28eeeb8d65a4e0803445ed72fa0a2 # v0.9
+        uses: ko-build/setup-ko@d006021bd0c28d1ce33a07e7943d48b079944c8d # v0.9
         with:
           version: v0.18.1
 
