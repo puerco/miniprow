@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+
+# Cloud Build configuration for building and pushing container images
+# Triggered on pushes to main branch or on tags
+
+steps:
+  # Build and push images using ko via make
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+
+        # Install Go
+        apt-get update && apt-get install -y wget
+
+        # Extract Go version from go.mod
+        GO_VERSION=$$(grep '^go ' go.mod | awk '{print $$2}')
+        echo "Installing Go version: $$GO_VERSION"
+
+        wget -q https://go.dev/dl/go$${GO_VERSION}.linux-amd64.tar.gz
+        tar -C /usr/local -xzf go$${GO_VERSION}.linux-amd64.tar.gz
+        export PATH="/usr/local/go/bin:$$PATH"
+        export GOPATH="/workspace/go"
+        export PATH="$$GOPATH/bin:$$PATH"
+
+        # Install ko
+        go install github.com/google/ko@latest
+
+        # Run make images-push
+        make images-push
+    env:
+      - 'KO_DOCKER_REPO=${_KO_DOCKER_REPO}'
+      - 'GOPROXY=https://proxy.golang.org,direct'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: '1200s'  # 20 minutes
+
+substitutions:
+  _KO_DOCKER_REPO: ''  # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
