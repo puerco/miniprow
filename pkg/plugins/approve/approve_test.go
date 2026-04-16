@@ -105,7 +105,7 @@ func (s *stubFactory) InstallationClient(_ context.Context, _ int64) (*github.Cl
 
 type stubTrees struct{ tree *owners.Tree }
 
-func (s *stubTrees) Tree(_ context.Context, _, _ string) (*owners.Tree, error) {
+func (s *stubTrees) Tree(_ context.Context, _ int64, _, _ string) (*owners.Tree, error) {
 	return s.tree, nil
 }
 

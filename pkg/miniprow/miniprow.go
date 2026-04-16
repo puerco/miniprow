@@ -26,15 +26,25 @@ import (
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
+	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
+	"github.com/carabiner-dev/miniprow/pkg/plugins/approve"
+	"github.com/carabiner-dev/miniprow/pkg/plugins/lgtm"
+	"github.com/carabiner-dev/miniprow/pkg/plugins/stalelgtm"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 )
+
+// cacheTTL is the fallback expiry for per-repo config and OWNERS
+// caches. Push-on-main events take precedence when they arrive.
+const cacheTTL = 10 * time.Minute
 
 // App represents the GitHub application
 type App struct {
 	config   *options.Config
 	client   *http.Client
 	registry *plugins.Registry
+	cfgs     *config.Fetcher
+	owners   *owners.Fetcher
 }
 
 // New creates a new GitHub app instance
@@ -44,11 +54,28 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("loading configuration: %w", err)
 	}
 
-	return &App{
+	a := &App{
 		config:   conf,
 		client:   &http.Client{Timeout: 30 * time.Second},
 		registry: plugins.NewRegistry(),
-	}, nil
+	}
+	a.cfgs = config.NewFetcher(a, cacheTTL)
+	a.owners = owners.NewFetcher(a, cacheTTL)
+
+	// Register the v1 plugins. The set is intentionally fixed — the
+	// per-repo config decides which of these actually run for a given
+	// event (see Registry.Dispatch).
+	for _, p := range []plugins.Plugin{
+		lgtm.New(a),
+		approve.New(a, a.owners),
+		stalelgtm.New(a),
+	} {
+		if err := a.registry.Register(p); err != nil {
+			return nil, fmt.Errorf("registering plugin %q: %w", p.Name(), err)
+		}
+	}
+
+	return a, nil
 }
 
 // RegisterPlugin adds a plugin to the app's dispatch registry.
@@ -193,16 +220,78 @@ func (a *App) Log(ctx context.Context, message string, params ...any) {
 	clog.FromContext(ctx).InfoContext(ctx, fmt.Sprintf(message, params...))
 }
 
-// dispatch decodes a webhook payload into a plugin event and routes it
-// through the registry. Per-repo `.miniprow.yaml` loading is not yet
-// wired; for now every repo gets the default config.
+// dispatch decodes a webhook payload into a plugin event, loads the
+// repo's `.miniprow.yaml` (falling back to defaults on any fetch
+// error), invalidates caches on push-to-main, and routes the event to
+// every registered plugin that subscribes to it.
 func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []byte) {
+	log := clog.FromContext(ctx)
+
 	ev := &Event{Type: eventType}
 	if err := ev.decode(body); err != nil {
-		clog.FromContext(ctx).ErrorContext(ctx, "decoding event", "err", err)
+		log.ErrorContext(ctx, "decoding event", "err", err)
 		return
 	}
-	a.registry.Dispatch(ctx, ev.toPluginEvent(), config.Default())
+	pev := ev.toPluginEvent()
+
+	owner, repo, ok := eventRepo(pev)
+	if !ok {
+		a.registry.Dispatch(ctx, pev, config.Default())
+		return
+	}
+
+	// Push events on the repo's main branch bust the caches before
+	// plugins see the event.
+	if pev.Type == plugins.EventPush && isMainBranchPush(pev.Push) {
+		a.cfgs.Invalidate(owner, repo)
+		a.owners.Invalidate(owner, repo)
+		log.InfoContext(ctx, "invalidated caches on push to main", "repo", owner+"/"+repo)
+	}
+
+	cfg, err := a.cfgs.Config(ctx, pev.Installation, owner, repo)
+	if err != nil {
+		log.WarnContext(ctx, "loading .miniprow.yaml, falling back to defaults", "err", err)
+		cfg = config.Default()
+	}
+
+	a.registry.Dispatch(ctx, pev, cfg)
+}
+
+// eventRepo returns the (owner, repo) pair the event targets. False is
+// returned when the event has no repository (e.g. installation events).
+func eventRepo(ev *plugins.Event) (owner, repo string, ok bool) {
+	switch ev.Type {
+	case plugins.EventPullRequest:
+		r := ev.PullRequest.GetRepo()
+		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
+	case plugins.EventIssueComment:
+		r := ev.IssueComment.GetRepo()
+		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
+	case plugins.EventCheckSuite:
+		r := ev.CheckSuite.GetRepo()
+		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
+	case plugins.EventCheckRun:
+		r := ev.CheckRun.GetRepo()
+		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
+	case plugins.EventPush:
+		r := ev.Push.GetRepo()
+		return r.GetOwner().GetName(), r.GetName(), r.GetName() != ""
+	}
+	return "", "", false
+}
+
+// isMainBranchPush reports whether a push event targets the
+// repository's default (main) branch.
+func isMainBranchPush(p *github.PushEvent) bool {
+	if p == nil {
+		return false
+	}
+	ref := p.GetRef()
+	def := p.GetRepo().GetDefaultBranch()
+	if def == "" {
+		return false
+	}
+	return ref == "refs/heads/"+def
 }
 
 // Event is an intermediate holder while we decode the webhook body.
@@ -290,9 +379,11 @@ func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *githu
 		return fmt.Errorf("creating installation client: %w", err)
 	}
 
-	// Per-repo config loading is not yet wired; use defaults until
-	// the config fetcher lands.
-	cfg := config.Default()
+	cfg, err := a.cfgs.Config(ctx, installID, repo.GetOwner().GetLogin(), repo.GetName())
+	if err != nil {
+		clog.FromContext(ctx).WarnContext(ctx, "loading .miniprow.yaml, falling back to defaults", "err", err)
+		cfg = config.Default()
+	}
 	manager, err := pullrequest.NewManager(
 		pullrequest.WithClient(client),
 		pullrequest.WithMergeMethod(cfg.Merge.Method),
