@@ -20,7 +20,7 @@ import (
 	"sync"
 
 	"github.com/chainguard-dev/clog"
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
 )

@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/chainguard-dev/clog"
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 )
 
 // ApprovedLabel is the label applied by the approve plugin once an

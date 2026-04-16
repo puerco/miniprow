@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 )
 
 // ClientFactory yields an installation-scoped GitHub client. Declared

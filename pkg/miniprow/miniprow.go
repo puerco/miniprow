@@ -21,7 +21,7 @@ import (
 
 	"github.com/chainguard-dev/clog"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 	"github.com/gorilla/mux"
 
 	"github.com/carabiner-dev/miniprow/pkg/config"

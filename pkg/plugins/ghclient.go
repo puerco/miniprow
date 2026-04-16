@@ -6,7 +6,7 @@ package plugins
 import (
 	"context"
 
-	"github.com/google/go-github/v73/github"
+	"github.com/google/go-github/v84/github"
 )
 
 // ClientFactory returns an installation-scoped GitHub client for the
