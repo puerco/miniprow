@@ -24,8 +24,16 @@ import (
 
 	"github.com/carabiner-dev/miniprow/pkg/commands"
 	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
+
+// TreeProvider yields an OWNERS Tree for a repository. The lgtm
+// plugin uses it to recognise OWNERS-listed approvers/reviewers as
+// authorised commenters when they are not direct collaborators.
+type TreeProvider interface {
+	Tree(ctx context.Context, installID int64, owner, repo string) (*owners.Tree, error)
+}
 
 // Label is the GitHub label the plugin applies on a successful /lgtm.
 const Label = "lgtm"
@@ -36,11 +44,14 @@ const Name = "lgtm"
 // Plugin implements plugins.Plugin.
 type Plugin struct {
 	factory plugins.ClientFactory
+	trees   TreeProvider
 }
 
-// New returns an lgtm plugin bound to the provided client factory.
-func New(factory plugins.ClientFactory) *Plugin {
-	return &Plugin{factory: factory}
+// New returns an lgtm plugin bound to the provided client factory and
+// OWNERS tree provider. A nil TreeProvider disables the OWNERS
+// fallback (only repo collaborators will be authorised).
+func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
+	return &Plugin{factory: factory, trees: trees}
 }
 
 // Name implements plugins.Plugin.
@@ -94,7 +105,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	commenter := ic.GetComment().GetUser().GetLogin()
 	author := ic.GetIssue().GetUser().GetLogin()
 
-	authorised, reason, err := p.authorise(ctx, client, owner, repo, commenter, author, cfg.LGTM)
+	authorised, reason, err := p.authorise(ctx, client, ev.Installation, owner, repo, number, commenter, author, cfg.LGTM)
 	if err != nil {
 		return fmt.Errorf("authorising commenter: %w", err)
 	}
@@ -114,7 +125,10 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 func (p *Plugin) authorise(
 	ctx context.Context,
 	client *github.Client,
-	owner, repo, commenter, author string,
+	installID int64,
+	owner, repo string,
+	number int,
+	commenter, author string,
 	cfg config.LGTMConfig,
 ) (ok bool, reason string, err error) {
 	if commenter == "" {
@@ -134,9 +148,47 @@ func (p *Plugin) authorise(
 		return true, "", nil
 	}
 
-	// TODO: fall back to OWNERS membership once the OWNERS fetcher is
-	// wired in. For now, non-collaborators are rejected.
-	return false, "only repository collaborators may /lgtm", nil
+	// OWNERS fallback: accept anyone listed as an approver or reviewer
+	// for any of the changed files. Skipped when no TreeProvider is
+	// configured.
+	if p.trees == nil {
+		return false, "only repository collaborators or OWNERS may /lgtm", nil
+	}
+	tree, err := p.trees.Tree(ctx, installID, owner, repo)
+	if err != nil {
+		return false, "", fmt.Errorf("loading OWNERS: %w", err)
+	}
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return false, "", fmt.Errorf("listing changed files: %w", err)
+	}
+	for _, path := range paths {
+		if tree.RoleFor(commenter, path) != owners.RoleNone {
+			return true, "", nil
+		}
+	}
+	return false, "only repository collaborators or OWNERS may /lgtm", nil
+}
+
+func listChangedFiles(ctx context.Context, client *github.Client, owner, repo string, number int) ([]string, error) {
+	var out []string
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		files, resp, err := client.PullRequests.ListFiles(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if name := f.GetFilename(); name != "" {
+				out = append(out, name)
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
 }
 
 func addLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {

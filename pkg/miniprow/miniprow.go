@@ -66,7 +66,7 @@ func New() (*App, error) {
 	// per-repo config decides which of these actually run for a given
 	// event (see Registry.Dispatch).
 	for _, p := range []plugins.Plugin{
-		lgtm.New(a),
+		lgtm.New(a, a.owners),
 		approve.New(a, a.owners),
 		stalelgtm.New(a),
 	} {
