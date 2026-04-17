@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
-	"github.com/jferrl/go-githubauth"
 	"golang.org/x/oauth2"
 )
 
@@ -74,21 +72,16 @@ type (
 	}
 )
 
-// InstallationClient returns a GitHub client configured with an installation's
-// credentials and a token source to renew it
+// InstallationClient returns a GitHub client authenticated with an
+// installation access token obtained via the manual JWT→token exchange.
 func (a *App) InstallationClient(ctx context.Context, installID int64) (*github.Client, error) {
-	appid, err := strconv.Atoi(a.config.AppID)
+	token, err := a.getInstallationAccessToken(ctx, installID)
 	if err != nil {
-		return nil, err
-	}
-	appTokenSource, err := githubauth.NewApplicationTokenSource(int64(appid), a.config.PrivateKey)
-	if err != nil {
-		return nil, fmt.Errorf("creating application token source: %w", err)
+		return nil, fmt.Errorf("getting installation access token: %w", err)
 	}
 
-	installationTokenSource := githubauth.NewInstallationTokenSource(installID, appTokenSource)
-
-	httpClient := oauth2.NewClient(ctx, installationTokenSource)
+	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
+	httpClient := oauth2.NewClient(ctx, ts)
 
 	return github.NewClient(httpClient), nil
 }
