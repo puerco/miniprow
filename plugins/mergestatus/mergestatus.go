@@ -91,7 +91,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	}
 
 	for _, pr := range prs {
-		if err := p.updateStatus(ctx, client, pr, cfg); err != nil {
+		if err := p.updateStatus(ctx, ev.Type, client, pr, cfg); err != nil {
 			clog.FromContext(ctx).ErrorContext(ctx, "updating merge status",
 				"pr", pr.number, "err", err)
 		}
@@ -179,7 +179,7 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 	return nil, nil
 }
 
-func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
+func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, client *github.Client, pr prRef, cfg *config.Config) error {
 	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
 
 	// Resolve head SHA and author if not available from the event.
@@ -286,9 +286,12 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 		return fmt.Errorf("creating check run: %w", err)
 	}
 
-	// When the PR is ready, attempt to merge it. Skip if we already
-	// failed for this PR+SHA (retry only when something changes).
-	if conclusion == "success" {
+	// When the PR is ready, attempt to merge it. Only merge from
+	// check_suite/check_run events — these fire after label changes
+	// have settled, avoiding races where a label removal hasn't
+	// propagated yet (e.g. /override cancel + immediate evaluation).
+	canMerge := eventType == plugins.EventCheckSuite || eventType == plugins.EventCheckRun
+	if conclusion == "success" && canMerge {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		p.mergeMu.Lock()
 		failedSHA := p.mergeFailed[key]
