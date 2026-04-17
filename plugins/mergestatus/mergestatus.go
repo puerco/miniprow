@@ -236,7 +236,10 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 		summary = "All required labels are present, checks pass, and audit is clean."
 	} else {
 		conclusion = "failure"
-		title = "Not ready to merge"
+		title = fmt.Sprintf("Not ready to merge — %s", problems[0])
+		if len(problems) > 1 {
+			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", problems[0], len(problems)-1)
+		}
 		summary = strings.Join(problems, "\n")
 	}
 
