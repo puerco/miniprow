@@ -146,10 +146,6 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 		return fmt.Errorf("creating installation client: %w", err)
 	}
 
-	if strings.EqualFold(commenter, author) {
-		return reject(ctx, client, owner, repo, number, commenter, "you may not `/approve` your own pull request")
-	}
-
 	paths, err := listChangedFiles(ctx, client, owner, repo, number)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
@@ -164,7 +160,16 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	}
 
 	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
-	if !owners.IsApproverOrAdmin(tree, commenter, paths, isAdmin) {
+	isApprover := owners.IsApproverOrAdmin(tree, commenter, paths, isAdmin)
+
+	// Self-approval is blocked unless auto_approve_owners is enabled
+	// and the author qualifies and is in the allow list.
+	if strings.EqualFold(commenter, author) {
+		if !cfg.Approve.AutoApproveOwners || !isApprover || !inAllowList(cfg.Approve.Allow, commenter) {
+			return reject(ctx, client, owner, repo, number, commenter, "you may not `/approve` your own pull request")
+		}
+		log.InfoContext(ctx, "self-approve allowed via auto_approve_owners config")
+	} else if !isApprover {
 		return reject(ctx, client, owner, repo, number, commenter,
 			"you are not listed as an approver in OWNERS for the changed files")
 	}

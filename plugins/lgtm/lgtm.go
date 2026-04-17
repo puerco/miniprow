@@ -141,13 +141,41 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	commenter := ic.GetComment().GetUser().GetLogin()
 	author := ic.GetIssue().GetUser().GetLogin()
 
-	authorised, reason, err := p.authorise(ctx, client, ev.Installation, owner, repo, number, commenter, author, cfg.LGTM)
-	if err != nil {
-		return fmt.Errorf("authorising commenter: %w", err)
-	}
-	if !authorised {
-		log.InfoContext(ctx, "rejecting /lgtm", "reason", reason)
-		return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: %s", commenter, reason))
+	// Self-lgtm check: blocked unless allow_author is true, or
+	// auto_lgtm_reviewers is enabled and the author qualifies.
+	if equalFoldNonEmpty(commenter, author) && !cfg.LGTM.AllowAuthor {
+		if cfg.LGTM.AutoLGTMReviewers && inAllowList(cfg.LGTM.Allow, commenter) {
+			// Check OWNERS/admin status.
+			isReviewer := false
+			if p.trees != nil {
+				tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
+				if err == nil {
+					paths, err := listChangedFiles(ctx, client, owner, repo, number)
+					if err == nil {
+						isAdmin := plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
+						isReviewer = owners.IsReviewerOrAdmin(tree, commenter, paths, isAdmin)
+					}
+				}
+			}
+			if isReviewer {
+				log.InfoContext(ctx, "self-lgtm allowed via auto_lgtm_reviewers config")
+			} else {
+				log.InfoContext(ctx, "rejecting /lgtm", "reason", "you may not /lgtm your own pull request")
+				return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: you may not /lgtm your own pull request", commenter))
+			}
+		} else {
+			log.InfoContext(ctx, "rejecting /lgtm", "reason", "you may not /lgtm your own pull request")
+			return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: you may not /lgtm your own pull request", commenter))
+		}
+	} else {
+		authorised, reason, err := p.authorise(ctx, client, ev.Installation, owner, repo, number, commenter, author, cfg.LGTM)
+		if err != nil {
+			return fmt.Errorf("authorising commenter: %w", err)
+		}
+		if !authorised {
+			log.InfoContext(ctx, "rejecting /lgtm", "reason", reason)
+			return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: %s", commenter, reason))
+		}
 	}
 
 	if cmd.Cancel {
