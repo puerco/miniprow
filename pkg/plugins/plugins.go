@@ -51,6 +51,20 @@ type Event struct {
 	Push         *github.PushEvent
 }
 
+// Label describes a GitHub label a plugin requires to function.
+type Label struct {
+	Name        string
+	Color       string // hex color without leading '#'
+	Description string
+}
+
+// LabelProvider is an optional interface plugins can implement to
+// declare the labels they need. The registry ensures these labels
+// exist on a repo before dispatching events.
+type LabelProvider interface {
+	Labels() []Label
+}
+
 // Plugin is the interface every miniprow plugin implements.
 type Plugin interface {
 	// Name is the plugin's stable identifier as used in config
@@ -70,11 +84,26 @@ type Plugin interface {
 type Registry struct {
 	mu      sync.RWMutex
 	plugins []Plugin
+
+	// ensuredLabels tracks repos where labels have already been
+	// verified so we don't re-check on every event.
+	labelMu       sync.Mutex
+	ensuredLabels map[string]bool // key = "owner/repo"
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{}
+	return &Registry{
+		ensuredLabels: map[string]bool{},
+	}
+}
+
+// InvalidateLabels drops the label-ensured cache for a repo, forcing
+// a re-check on the next event. Wire to push events on main.
+func (r *Registry) InvalidateLabels(owner, repo string) {
+	r.labelMu.Lock()
+	defer r.labelMu.Unlock()
+	delete(r.ensuredLabels, owner+"/"+repo)
 }
 
 // Register adds a plugin. It is an error to register two plugins with
@@ -107,6 +136,93 @@ func (r *Registry) Names() []string {
 		out = append(out, p.Name())
 	}
 	return out
+}
+
+// RequiredLabels collects the labels declared by all registered plugins
+// that implement LabelProvider and are enabled in cfg.
+func (r *Registry) RequiredLabels(cfg *config.Config) []Label {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]bool{}
+	var out []Label
+	for _, p := range r.plugins {
+		if !cfg.HasPlugin(p.Name()) {
+			continue
+		}
+		lp, ok := p.(LabelProvider)
+		if !ok {
+			continue
+		}
+		for _, l := range lp.Labels() {
+			if !seen[l.Name] {
+				seen[l.Name] = true
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// EnsureLabels creates any missing labels on a repo. It is called once
+// per repo and cached until InvalidateLabels is called.
+func (r *Registry) EnsureLabels(ctx context.Context, client ClientFactory, installID int64, owner, repo string, cfg *config.Config) {
+	key := owner + "/" + repo
+	r.labelMu.Lock()
+	if r.ensuredLabels[key] {
+		r.labelMu.Unlock()
+		return
+	}
+	r.labelMu.Unlock()
+
+	log := clog.FromContext(ctx)
+	required := r.RequiredLabels(cfg)
+	if len(required) == 0 {
+		return
+	}
+
+	gh, err := client.InstallationClient(ctx, installID)
+	if err != nil {
+		log.ErrorContext(ctx, "ensuring labels: creating client", "err", err)
+		return
+	}
+
+	// Fetch existing labels (paginated).
+	existing := map[string]bool{}
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		labels, resp, err := gh.Issues.ListLabels(ctx, owner, repo, opt)
+		if err != nil {
+			log.ErrorContext(ctx, "ensuring labels: listing labels", "err", err)
+			return
+		}
+		for _, l := range labels {
+			existing[l.GetName()] = true
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+
+	for _, l := range required {
+		if existing[l.Name] {
+			continue
+		}
+		_, _, err := gh.Issues.CreateLabel(ctx, owner, repo, &github.Label{
+			Name:        github.Ptr(l.Name),
+			Color:       github.Ptr(l.Color),
+			Description: github.Ptr(l.Description),
+		})
+		if err != nil {
+			log.ErrorContext(ctx, "ensuring labels: creating label", "label", l.Name, "err", err)
+			continue
+		}
+		log.InfoContext(ctx, "created missing label", "repo", key, "label", l.Name)
+	}
+
+	r.labelMu.Lock()
+	r.ensuredLabels[key] = true
+	r.labelMu.Unlock()
 }
 
 // Dispatch delivers ev to every registered plugin that (a) declares it

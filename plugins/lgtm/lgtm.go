@@ -57,6 +57,15 @@ func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Labels implements plugins.LabelProvider.
+func (*Plugin) Labels() []plugins.Label {
+	return []plugins.Label{{
+		Name:        Label,
+		Color:       "15dd18",
+		Description: "Indicates that a PR is ready to be merged (Looks Good To Me)",
+	}}
+}
+
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
 	return t == plugins.EventIssueComment

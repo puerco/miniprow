@@ -55,6 +55,15 @@ func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Labels implements plugins.LabelProvider.
+func (*Plugin) Labels() []plugins.Label {
+	return []plugins.Label{{
+		Name:        Label,
+		Color:       "0ffa16",
+		Description: "Indicates a PR has been approved by an approver from all required OWNERS files",
+	}}
+}
+
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
 	return t == plugins.EventIssueComment

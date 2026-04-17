@@ -297,6 +297,7 @@ func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []
 	if pev.Type == plugins.EventPush && isMainBranchPush(pev.Push) {
 		a.cfgs.Invalidate(owner, repo)
 		a.owners.Invalidate(owner, repo)
+		a.registry.InvalidateLabels(owner, repo)
 		log.InfoContext(ctx, "invalidated caches on push to main", "repo", owner+"/"+repo)
 	}
 
@@ -305,6 +306,9 @@ func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []
 		log.WarnContext(ctx, "loading .miniprow.yaml, falling back to defaults", "err", err)
 		cfg = config.Default()
 	}
+
+	// Ensure required labels exist on the repo (once per repo, cached).
+	a.registry.EnsureLabels(ctx, a, pev.Installation, owner, repo, cfg)
 
 	a.registry.Dispatch(ctx, pev, cfg)
 }
