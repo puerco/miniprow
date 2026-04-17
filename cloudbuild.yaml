@@ -32,7 +32,7 @@ steps:
         # Build and push multi-arch image
         ko build ./cmd/server \
           --bare \
-          --platform=linux/amd64,linux/arm64
+          --platform=linux/amd64
     env:
       - 'KO_DOCKER_REPO=${_REGISTRY}/miniprow'
       - 'GOPROXY=https://proxy.golang.org,direct'
