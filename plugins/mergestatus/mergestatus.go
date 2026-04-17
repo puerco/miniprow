@@ -19,6 +19,7 @@ import (
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
+	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 	"github.com/carabiner-dev/miniprow/plugins/override"
 )
 
@@ -270,7 +271,45 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 	if err != nil {
 		return fmt.Errorf("creating check run: %w", err)
 	}
+
+	// When the PR is ready, attempt to merge it.
+	if conclusion == "success" {
+		if err := p.tryMerge(ctx, client, pr, cfg); err != nil {
+			log.ErrorContext(ctx, "merge attempt failed", "err", err)
+		}
+	}
 	return nil
+}
+
+func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
+	log := clog.FromContext(ctx)
+
+	// Resolve node ID for the merge queue.
+	fullPR, _, err := client.PullRequests.Get(ctx, pr.owner, pr.repo, pr.number)
+	if err != nil {
+		return fmt.Errorf("fetching PR: %w", err)
+	}
+
+	mgr, err := pullrequest.NewManager(
+		pullrequest.WithClient(client),
+		pullrequest.WithMergeMethod(cfg.Merge.Method),
+		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
+	)
+	if err != nil {
+		return fmt.Errorf("creating manager: %w", err)
+	}
+
+	prData := &pullrequest.PullRequest{
+		Number:        pr.number,
+		Author:        fullPR.GetUser().GetLogin(),
+		Owner:         pr.owner,
+		Repo:          pr.repo,
+		HeadCommitSHA: fullPR.GetHead().GetSHA(),
+		NodeID:        fullPR.GetNodeID(),
+	}
+
+	log.InfoContext(ctx, "attempting merge", "pr", pr.number)
+	return mgr.Merge(ctx, prData)
 }
 
 func labelSet(ctx context.Context, client *github.Client, owner, repo string, number int) (map[string]struct{}, error) {
