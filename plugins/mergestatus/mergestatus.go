@@ -1,0 +1,269 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+// Package mergestatus posts a GitHub check run on each PR reflecting
+// whether the merge conditions are met (required labels present, all
+// checks pass, approved). The check run name is "miniprow" and can be
+// required in the repo's branch protection rules to prevent manual
+// merges.
+package mergestatus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/chainguard-dev/clog"
+	"github.com/google/go-github/v84/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
+)
+
+// CheckName is the name of the check run posted on the PR.
+const CheckName = "miniprow"
+
+// Name is the plugin's registry identifier.
+const Name = "merge-status"
+
+// Plugin implements plugins.Plugin.
+type Plugin struct {
+	factory plugins.ClientFactory
+}
+
+// New returns a merge-status plugin.
+func New(factory plugins.ClientFactory) *Plugin {
+	return &Plugin{factory: factory}
+}
+
+// Name implements plugins.Plugin.
+func (*Plugin) Name() string { return Name }
+
+// Handles implements plugins.Plugin. We react to any event that can
+// change the merge-readiness of a PR.
+func (*Plugin) Handles(t plugins.EventType) bool {
+	switch t {
+	case plugins.EventPullRequest, plugins.EventIssueComment,
+		plugins.EventCheckSuite, plugins.EventCheckRun:
+		return true
+	}
+	return false
+}
+
+// Handle implements plugins.Plugin.
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	prs, err := affectedPRs(ev)
+	if err != nil {
+		return err
+	}
+	if len(prs) == 0 {
+		return nil
+	}
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	for _, pr := range prs {
+		if err := p.updateStatus(ctx, client, pr, cfg); err != nil {
+			clog.FromContext(ctx).ErrorContext(ctx, "updating merge status",
+				"pr", pr.number, "err", err)
+		}
+	}
+	return nil
+}
+
+type prRef struct {
+	owner  string
+	repo   string
+	number int
+	sha    string
+}
+
+// affectedPRs extracts the PRs that need a status update from the event.
+func affectedPRs(ev *plugins.Event) ([]prRef, error) {
+	switch ev.Type {
+	case plugins.EventPullRequest:
+		pr := ev.PullRequest
+		if pr == nil {
+			return nil, errors.New("pull request payload missing")
+		}
+		action := pr.GetAction()
+		if action != "opened" && action != "synchronize" && action != "reopened" && action != "labeled" && action != "unlabeled" {
+			return nil, nil
+		}
+		return []prRef{{
+			owner:  pr.GetRepo().GetOwner().GetLogin(),
+			repo:   pr.GetRepo().GetName(),
+			number: pr.GetNumber(),
+			sha:    pr.GetPullRequest().GetHead().GetSHA(),
+		}}, nil
+
+	case plugins.EventIssueComment:
+		ic := ev.IssueComment
+		if ic == nil || !ic.GetIssue().IsPullRequest() {
+			return nil, nil
+		}
+		// We don't have the head SHA from the issue_comment event, so
+		// we leave sha empty — updateStatus will fetch it.
+		return []prRef{{
+			owner:  ic.GetRepo().GetOwner().GetLogin(),
+			repo:   ic.GetRepo().GetName(),
+			number: ic.GetIssue().GetNumber(),
+		}}, nil
+
+	case plugins.EventCheckSuite:
+		cs := ev.CheckSuite
+		if cs == nil {
+			return nil, nil
+		}
+		var out []prRef
+		for _, pr := range cs.GetCheckSuite().PullRequests {
+			out = append(out, prRef{
+				owner:  cs.GetRepo().GetOwner().GetLogin(),
+				repo:   cs.GetRepo().GetName(),
+				number: pr.GetNumber(),
+				sha:    pr.GetHead().GetSHA(),
+			})
+		}
+		return out, nil
+
+	case plugins.EventCheckRun:
+		cr := ev.CheckRun
+		if cr == nil {
+			return nil, nil
+		}
+		// Skip updates triggered by our own check run to avoid loops.
+		if cr.GetCheckRun().GetName() == CheckName {
+			return nil, nil
+		}
+		var out []prRef
+		for _, pr := range cr.GetCheckRun().PullRequests {
+			out = append(out, prRef{
+				owner:  cr.GetRepo().GetOwner().GetLogin(),
+				repo:   cr.GetRepo().GetName(),
+				number: pr.GetNumber(),
+				sha:    pr.GetHead().GetSHA(),
+			})
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
+	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
+
+	// Resolve head SHA if not available from the event.
+	sha := pr.sha
+	if sha == "" {
+		fullPR, _, err := client.PullRequests.Get(ctx, pr.owner, pr.repo, pr.number)
+		if err != nil {
+			return fmt.Errorf("fetching PR: %w", err)
+		}
+		sha = fullPR.GetHead().GetSHA()
+	}
+	if sha == "" {
+		return errors.New("could not determine head SHA")
+	}
+
+	// Evaluate conditions.
+	labels, err := labelSet(ctx, client, pr.owner, pr.repo, pr.number)
+	if err != nil {
+		return fmt.Errorf("listing labels: %w", err)
+	}
+
+	var missing []string
+	for _, required := range cfg.RequiredLabels {
+		if _, ok := labels[strings.ToLower(required)]; !ok {
+			missing = append(missing, required)
+		}
+	}
+
+	// Check whether other check runs pass (excluding our own).
+	checksOK, checkDetail := evaluateChecks(ctx, client, pr.owner, pr.repo, sha)
+
+	// Build the check run output.
+	var (
+		conclusion string
+		title      string
+		summary    string
+	)
+
+	if len(missing) == 0 && checksOK {
+		conclusion = "success"
+		title = "Ready to merge"
+		summary = "All required labels are present and checks pass."
+	} else {
+		conclusion = "failure"
+		var parts []string
+		if len(missing) > 0 {
+			parts = append(parts, fmt.Sprintf("Missing labels: %s", strings.Join(missing, ", ")))
+		}
+		if !checksOK {
+			parts = append(parts, checkDetail)
+		}
+		title = "Not ready to merge"
+		summary = strings.Join(parts, "\n")
+	}
+
+	log.InfoContext(ctx, "setting merge status", "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])
+
+	// Create (or update) the check run. CreateCheckRun is idempotent
+	// when external_id is set — but it's simpler to always create a
+	// new one; GitHub replaces the previous one for the same name+SHA.
+	_, _, err = client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, github.CreateCheckRunOptions{
+		Name:       CheckName,
+		HeadSHA:    sha,
+		Status:     github.Ptr("completed"),
+		Conclusion: github.Ptr(conclusion),
+		Output: &github.CheckRunOutput{
+			Title:   github.Ptr(title),
+			Summary: github.Ptr(summary),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("creating check run: %w", err)
+	}
+	return nil
+}
+
+func labelSet(ctx context.Context, client *github.Client, owner, repo string, number int) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		labels, resp, err := client.Issues.ListLabelsByIssue(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range labels {
+			out[strings.ToLower(l.GetName())] = struct{}{}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func evaluateChecks(ctx context.Context, client *github.Client, owner, repo, sha string) (ok bool, detail string) {
+	runData, _, err := client.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, nil)
+	if err != nil {
+		return false, fmt.Sprintf("Error listing checks: %v", err)
+	}
+	for _, r := range runData.CheckRuns {
+		if r.GetName() == CheckName {
+			continue // skip our own check
+		}
+		if r.GetStatus() != "completed" {
+			return false, fmt.Sprintf("Check %q has not completed yet", r.GetName())
+		}
+		if r.GetConclusion() != "success" && r.GetConclusion() != "neutral" {
+			return false, fmt.Sprintf("Check %q concluded with %q", r.GetName(), r.GetConclusion())
+		}
+	}
+	return true, ""
+}

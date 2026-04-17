@@ -31,6 +31,7 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 	"github.com/carabiner-dev/miniprow/plugins/approve"
 	"github.com/carabiner-dev/miniprow/plugins/lgtm"
+	"github.com/carabiner-dev/miniprow/plugins/mergestatus"
 	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
 )
 
@@ -69,6 +70,7 @@ func New() (*App, error) {
 		lgtm.New(a, a.owners),
 		approve.New(a, a.owners),
 		stalelgtm.New(a),
+		mergestatus.New(a),
 	} {
 		if err := a.registry.Register(p); err != nil {
 			return nil, fmt.Errorf("registering plugin %q: %w", p.Name(), err)
