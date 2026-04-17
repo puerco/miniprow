@@ -394,8 +394,14 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		if lastErr == nil {
 			return nil
 		}
+		// 405 "Merge already in progress" means another attempt is
+		// already merging this PR — treat as success.
+		if strings.Contains(lastErr.Error(), "405") {
+			log.InfoContext(ctx, "merge already in progress (405), treating as success")
+			return nil
+		}
 		// Only retry on transient errors (5xx). Permanent errors (403,
-		// 404, 405, 409) should not be retried.
+		// 404, 409) should not be retried.
 		if !isTransient(lastErr) {
 			return lastErr
 		}
