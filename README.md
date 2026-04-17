@@ -75,6 +75,7 @@ repo for org-wide defaults):
 # All fields are optional — these are the defaults.
 plugins: [lgtm, approve, merge, stale-lgtm, merge-status, review, hold, help]
 required_labels: [lgtm, approved]
+admins_are_approvers: true  # treat repo admins as OWNERS approvers
 
 lgtm:
   allow_author: false         # let PR authors /lgtm their own PRs

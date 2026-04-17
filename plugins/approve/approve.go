@@ -104,7 +104,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 }
 
 // handleComment processes /approve commands from PR comments.
-func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, _ *config.Config) error {
+func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
 	ic := ev.IssueComment
 	if ic == nil {
 		return errors.New("issue comment payload missing")
@@ -163,8 +163,8 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, _ *config
 		return fmt.Errorf("loading OWNERS tree: %w", err)
 	}
 
-	approvers := tree.ApproversForPaths(paths)
-	if !containsFold(approvers, commenter) {
+	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
+	if !owners.IsApproverOrAdmin(tree, commenter, paths, isAdmin) {
 		return reject(ctx, client, owner, repo, number, commenter,
 			"you are not listed as an approver in OWNERS for the changed files")
 	}
@@ -223,8 +223,8 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return fmt.Errorf("loading OWNERS tree: %w", err)
 	}
 
-	approvers := tree.ApproversForPaths(paths)
-	if !containsFold(approvers, author) {
+	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, author)
+	if !owners.IsApproverOrAdmin(tree, author, paths, isAdmin) {
 		log.InfoContext(ctx, "auto-approve: author is not an approver for all changed files")
 		return nil
 	}
@@ -257,8 +257,8 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 
 	// Check auto-approve: author is an approver for all changed files.
 	if cfg.Approve.AutoApproveOwners {
-		approvers := tree.ApproversForPaths(paths)
-		if containsFold(approvers, pr.Author) && inAllowList(cfg.Approve.Allow, pr.Author) {
+		isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, pr.Author)
+		if owners.IsApproverOrAdmin(tree, pr.Author, paths, isAdmin) && inAllowList(cfg.Approve.Allow, pr.Author) {
 			return []plugins.LabelAssertion{{
 				Label:    Label,
 				Required: true,
@@ -273,7 +273,6 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		return nil, fmt.Errorf("listing comments: %w", err)
 	}
 
-	approvers := tree.ApproversForPaths(paths)
 	for _, c := range comments {
 		commenter := c.GetUser().GetLogin()
 		if strings.EqualFold(commenter, pr.Author) {
@@ -281,7 +280,8 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		}
 		cmds := commands.Parse(c.GetBody())
 		for _, cmd := range cmds {
-			if cmd.Name == Name && !cmd.Cancel && containsFold(approvers, commenter) {
+			commenterAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, commenter)
+			if cmd.Name == Name && !cmd.Cancel && owners.IsApproverOrAdmin(tree, commenter, paths, commenterAdmin) {
 				return []plugins.LabelAssertion{{
 					Label:    Label,
 					Required: true,
@@ -301,7 +301,8 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 			continue
 		}
 		reviewer := r.GetUser().GetLogin()
-		if containsFold(approvers, reviewer) {
+		reviewerAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, reviewer)
+		if owners.IsApproverOrAdmin(tree, reviewer, paths, reviewerAdmin) {
 			return []plugins.LabelAssertion{{
 				Label:    Label,
 				Required: true,

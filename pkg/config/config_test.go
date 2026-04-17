@@ -37,12 +37,14 @@ merge:
 	if err != nil {
 		t.Fatalf("Parse err: %v", err)
 	}
+	trueVal := true
 	want := &Config{
-		Plugins:        []string{"lgtm"},
-		RequiredLabels: []string{"lgtm"},
-		LGTM:           LGTMConfig{AllowAuthor: true},
-		Review:         ReviewConfig{ApproverLabels: []string{"lgtm", "approved"}, ReviewerLabels: []string{"lgtm"}},
-		Merge:          MergeConfig{Method: MergeMethodSquash},
+		Plugins:            []string{"lgtm"},
+		RequiredLabels:     []string{"lgtm"},
+		AdminsAreApprovers: &trueVal,
+		LGTM:               LGTMConfig{AllowAuthor: true},
+		Review:             ReviewConfig{ApproverLabels: []string{"lgtm", "approved"}, ReviewerLabels: []string{"lgtm"}},
+		Merge:              MergeConfig{Method: MergeMethodSquash},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("\n got: %#v\nwant: %#v", got, want)

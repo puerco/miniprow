@@ -35,6 +35,10 @@ var defaultRequiredLabels = []string{"lgtm", "approved"}
 type Config struct {
 	Plugins        []string    `json:"plugins,omitempty"`
 	RequiredLabels []string    `json:"required_labels,omitempty"`
+
+	// AdminsAreApprovers treats repository admins as if they are listed
+	// in the root OWNERS approvers file. Defaults to true.
+	AdminsAreApprovers *bool `json:"admins_are_approvers,omitempty"`
 	LGTM    LGTMConfig    `json:"lgtm,omitzero"`
 	Approve ApproveConfig `json:"approve,omitzero"`
 	Review  ReviewConfig  `json:"review,omitzero"`
@@ -133,6 +137,15 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// AreAdminsApprovers returns whether repo admins should be treated as
+// OWNERS approvers.
+func (c *Config) AreAdminsApprovers() bool {
+	if c.AdminsAreApprovers == nil {
+		return true
+	}
+	return *c.AdminsAreApprovers
+}
+
 // HasPlugin reports whether plugin p is enabled in the configuration.
 func (c *Config) HasPlugin(p string) bool {
 	return slices.Contains(c.Plugins, p)
@@ -144,6 +157,10 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RequiredLabels == nil {
 		c.RequiredLabels = append([]string(nil), defaultRequiredLabels...)
+	}
+	if c.AdminsAreApprovers == nil {
+		t := true
+		c.AdminsAreApprovers = &t
 	}
 	if c.Review.ApproverLabels == nil {
 		c.Review.ApproverLabels = []string{"lgtm", "approved"}

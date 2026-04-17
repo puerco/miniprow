@@ -44,6 +44,37 @@ func (r Role) String() string {
 	}
 }
 
+// IsApproverOrAdmin returns true if the user is an approver for all
+// paths in the OWNERS tree, OR if isAdmin is true (indicating the
+// caller has already verified the user is a repo admin and the config
+// treats admins as approvers).
+func IsApproverOrAdmin(tree *Tree, user string, paths []string, isAdmin bool) bool {
+	if isAdmin {
+		return true
+	}
+	approvers := tree.ApproversForPaths(paths)
+	for _, a := range approvers {
+		if strings.EqualFold(a, user) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsReviewerOrAdmin returns true if the user has any OWNERS role
+// (reviewer or approver) for any of the paths, OR if isAdmin is true.
+func IsReviewerOrAdmin(tree *Tree, user string, paths []string, isAdmin bool) bool {
+	if isAdmin {
+		return true
+	}
+	for _, path := range paths {
+		if tree.RoleFor(user, path) != RoleNone {
+			return true
+		}
+	}
+	return false
+}
+
 // File is the on-disk representation of a single OWNERS file.
 // Only the fields miniprow currently uses are modelled.
 type File struct {

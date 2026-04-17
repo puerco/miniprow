@@ -115,7 +115,11 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		return nil
 	}
 
+	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, reviewer)
 	role := highestRole(tree, reviewer, paths)
+	if role == owners.RoleNone && isAdmin {
+		role = owners.RoleApprover
+	}
 
 	var labels []string
 	switch role {
@@ -166,6 +170,9 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		}
 		reviewer := r.GetUser().GetLogin()
 		role := highestRole(tree, reviewer, paths)
+		if role == owners.RoleNone && cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, reviewer) {
+			role = owners.RoleApprover
+		}
 		var labels []string
 		switch role {
 		case owners.RoleApprover:

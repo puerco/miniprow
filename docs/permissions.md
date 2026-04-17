@@ -11,7 +11,7 @@ the miniprow GitHub App.
 | **Pull requests** | Write | `PullRequests.Get`, `PullRequests.ListFiles`, `PullRequests.Merge` |
 | **Checks** | Read & Write | `Checks.ListCheckRunsForRef` — verifying all checks pass before merge; `Checks.CreateCheckRun` — posting the `miniprow` merge-readiness check on PRs |
 | **Issues** | Write | `Issues.AddLabelsToIssue`, `Issues.RemoveLabelForIssue`, `Issues.ListLabelsByIssue`, `Issues.CreateComment` (labels and comments use the Issues API even for PRs) |
-| **Members** | Read | `Repositories.IsCollaborator` — checking if a commenter is a repo collaborator or org member |
+| **Members** | Read | `Repositories.IsCollaborator` — checking if a commenter is a repo collaborator or org member; `Repositories.GetPermissionLevel` — checking if a user is a repo admin (for `admins_are_approvers`) |
 
 ## Event Subscriptions
 

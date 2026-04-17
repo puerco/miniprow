@@ -204,14 +204,8 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return fmt.Errorf("listing changed files: %w", err)
 	}
 
-	isOwner := false
-	for _, path := range paths {
-		if tree.RoleFor(author, path) != owners.RoleNone {
-			isOwner = true
-			break
-		}
-	}
-	if !isOwner {
+	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, author)
+	if !owners.IsReviewerOrAdmin(tree, author, paths, isAdmin) {
 		log.InfoContext(ctx, "auto-lgtm: author is not in OWNERS for any changed file")
 		return nil
 	}
@@ -239,16 +233,14 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		if err != nil {
 			return nil, fmt.Errorf("listing changed files: %w", err)
 		}
-		for _, path := range paths {
-			if tree.RoleFor(pr.Author, path) != owners.RoleNone {
-				if inAllowList(cfg.LGTM.Allow, pr.Author) {
-					return []plugins.LabelAssertion{{
-						Label:    Label,
-						Required: true,
-						Reason:   fmt.Sprintf("auto-lgtm: author %s is an OWNERS reviewer/approver", pr.Author),
-					}}, nil
-				}
-				break
+		isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, pr.Author)
+		if owners.IsReviewerOrAdmin(tree, pr.Author, paths, isAdmin) {
+			if inAllowList(cfg.LGTM.Allow, pr.Author) {
+				return []plugins.LabelAssertion{{
+					Label:    Label,
+					Required: true,
+					Reason:   fmt.Sprintf("auto-lgtm: author %s is an OWNERS reviewer/approver", pr.Author),
+				}}, nil
 			}
 		}
 	}

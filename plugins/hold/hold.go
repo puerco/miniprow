@@ -73,7 +73,7 @@ func (*Plugin) Handles(t plugins.EventType) bool {
 }
 
 // Handle implements plugins.Plugin.
-func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config) error {
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
 	ic := ev.IssueComment
 	if ic == nil {
 		return errors.New("issue comment payload missing")
@@ -115,12 +115,14 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config
 		return fmt.Errorf("creating installation client: %w", err)
 	}
 
-	// Authorize: PR author or OWNERS reviewer/approver for any changed file.
+	// Authorize: PR author, OWNERS reviewer/approver, or repo admin.
 	if !strings.EqualFold(commenter, author) {
+		isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
 		allowed, err := p.isOWNERSMember(ctx, ev.Installation, client, owner, repo, number, commenter)
 		if err != nil {
 			return fmt.Errorf("checking OWNERS membership: %w", err)
 		}
+		allowed = allowed || isAdmin
 		if !allowed {
 			log.InfoContext(ctx, "rejecting /hold: not the PR author or an OWNERS member")
 			return postComment(ctx, client, owner, repo, number,
