@@ -35,10 +35,16 @@ type Plugin struct {
 	factory  plugins.ClientFactory
 	registry *plugins.Registry
 
+	// mergeFailed tracks PRs where merge was attempted and failed, keyed
+	// by "owner/repo#number". The value is the SHA at the time of
+	// failure. We only retry when the SHA changes (new commits or label
+	// events produce a new check_suite with a different evaluation).
+	mergeMu     sync.Mutex
+	mergeFailed map[string]string // key = "owner/repo#number", value = SHA at failure
+
 	// mergeFailNotified tracks PRs where we already posted a
 	// merge-failure comment to avoid infinite comment loops.
-	mergeFailMu       sync.Mutex
-	mergeFailNotified map[string]bool // key = "owner/repo#number"
+	mergeFailNotified map[string]bool // key = "owner/repo#number" (protected by mergeMu)
 }
 
 // New returns a merge-status plugin.
@@ -46,6 +52,7 @@ func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
 	return &Plugin{
 		factory:           factory,
 		registry:          registry,
+		mergeFailed:       map[string]string{},
 		mergeFailNotified: map[string]bool{},
 	}
 }
@@ -282,12 +289,31 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 		return fmt.Errorf("creating check run: %w", err)
 	}
 
-	// When the PR is ready, attempt to merge it.
+	// When the PR is ready, attempt to merge it. Skip if we already
+	// failed for this PR+SHA (retry only when something changes).
 	if conclusion == "success" {
-		if err := p.tryMerge(ctx, client, pr, cfg); err != nil {
-			log.ErrorContext(ctx, "merge attempt failed", "err", err)
-			if strings.Contains(err.Error(), "403") {
-				p.notifyMergeFailOnce(ctx, client, pr)
+		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
+		p.mergeMu.Lock()
+		failedSHA := p.mergeFailed[key]
+		p.mergeMu.Unlock()
+
+		if failedSHA == sha {
+			log.InfoContext(ctx, "skipping merge: already failed for this SHA", "sha", sha[:min(len(sha), 8)])
+		} else {
+			if err := p.tryMerge(ctx, client, pr, cfg); err != nil {
+				log.ErrorContext(ctx, "merge attempt failed", "err", err)
+				p.mergeMu.Lock()
+				p.mergeFailed[key] = sha
+				p.mergeMu.Unlock()
+				if strings.Contains(err.Error(), "403") {
+					p.notifyMergeFailOnce(ctx, client, pr)
+				}
+			} else {
+				// Merge succeeded — clear any failure state.
+				p.mergeMu.Lock()
+				delete(p.mergeFailed, key)
+				delete(p.mergeFailNotified, key)
+				p.mergeMu.Unlock()
 			}
 		}
 	}
@@ -326,13 +352,13 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 
 func (p *Plugin) notifyMergeFailOnce(ctx context.Context, client *github.Client, pr prRef) {
 	key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
-	p.mergeFailMu.Lock()
+	p.mergeMu.Lock()
 	if p.mergeFailNotified[key] {
-		p.mergeFailMu.Unlock()
+		p.mergeMu.Unlock()
 		return
 	}
 	p.mergeFailNotified[key] = true
-	p.mergeFailMu.Unlock()
+	p.mergeMu.Unlock()
 
 	msg := "Merge failed: GitHub rejected the merge request (403). " +
 		"This usually means branch protection has `enforce_admins` enabled " +
