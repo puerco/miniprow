@@ -57,7 +57,9 @@ func (*Plugin) Help() string {
 - ` + "`/unassign @user1`" + ` — removes users from the PR
 - ` + "`/unassign`" + ` — removes yourself
 
-**Who can be assigned:** OWNERS reviewers/approvers for the changed files (or repo admins when ` + "`admins_are_approvers`" + ` is true).`
+**Who can be assigned:** OWNERS reviewers/approvers for the changed files (or repo admins when ` + "`admins_are_approvers`" + ` is true).
+
+**Unassign:** You can always unassign yourself. To unassign others, you must be an OWNERS reviewer/approver or repo admin.`
 }
 
 // Handles implements plugins.Plugin.
@@ -106,7 +108,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		users := parseUsers(cmd.Args, commenter)
 
 		if cmd.Name == "unassign" {
-			return p.unassign(ctx, client, owner, repo, number, users)
+			return p.unassign(ctx, log, client, ev.Installation, cfg, owner, repo, number, commenter, users)
 		}
 		return p.assign(ctx, log, client, ev.Installation, cfg, owner, repo, number, users)
 	}
@@ -187,13 +189,77 @@ func (p *Plugin) assign(
 	return nil
 }
 
-func (p *Plugin) unassign(ctx context.Context, client *github.Client, owner, repo string, number int, users []string) error {
-	clog.FromContext(ctx).InfoContext(ctx, "unassigning users", "users", users)
-	_, _, err := client.Issues.RemoveAssignees(ctx, owner, repo, number, users)
+func (p *Plugin) unassign(
+	ctx context.Context,
+	log *clog.Logger,
+	client *github.Client,
+	installID int64,
+	cfg *config.Config,
+	owner, repo string,
+	number int,
+	commenter string,
+	users []string,
+) error {
+	// Users can always unassign themselves. To unassign others, the
+	// commenter must be an OWNERS reviewer/approver or repo admin.
+	var selfOnly []string
+	var others []string
+	for _, u := range users {
+		if strings.EqualFold(u, commenter) {
+			selfOnly = append(selfOnly, u)
+		} else {
+			others = append(others, u)
+		}
+	}
+
+	if len(others) > 0 {
+		authorized := p.isAuthorized(ctx, client, installID, cfg, owner, repo, number, commenter)
+		if !authorized {
+			log.InfoContext(ctx, "rejecting /unassign: not authorized to unassign others")
+			msg := fmt.Sprintf("@%s: you can only /unassign yourself. To unassign others you must be an OWNERS reviewer/approver.", commenter)
+			_, _ = postComment(ctx, client, owner, repo, number, msg)
+			// Still allow self-unassign if present.
+			if len(selfOnly) == 0 {
+				return nil
+			}
+			others = nil
+		}
+	}
+
+	toRemove := append(selfOnly, others...)
+	if len(toRemove) == 0 {
+		return nil
+	}
+
+	log.InfoContext(ctx, "unassigning users", "users", toRemove)
+	_, _, err := client.Issues.RemoveAssignees(ctx, owner, repo, number, toRemove)
 	if err != nil {
 		return fmt.Errorf("unassigning users: %w", err)
 	}
 	return nil
+}
+
+func (p *Plugin) isAuthorized(ctx context.Context, client *github.Client, installID int64, cfg *config.Config, owner, repo string, number int, user string) bool {
+	if cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, user) {
+		return true
+	}
+	if p.trees == nil {
+		return false
+	}
+	tree, err := p.trees.Tree(ctx, installID, owner, repo)
+	if err != nil {
+		return false
+	}
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return false
+	}
+	for _, path := range paths {
+		if tree.RoleFor(user, path) != owners.RoleNone {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllowedAssignee(ctx context.Context, client *github.Client, cfg *config.Config, tree *owners.Tree, repoOwner, repo, user string, paths []string) bool {

@@ -13,12 +13,16 @@ The `@` prefix on usernames is optional.
 
 ## Authorization
 
-Only OWNERS reviewers/approvers for the changed files can be assigned.
-Repo admins can also be assigned when `admins_are_approvers` is true
-(the default). Anyone can unassign users (including themselves).
+**Assigning:** Only OWNERS reviewers/approvers for the changed files can
+be assigned. Repo admins can also be assigned when
+`admins_are_approvers` is true (the default). If a user is not in
+OWNERS, the plugin posts a comment explaining the rejection. Valid users
+from the same command are still assigned.
 
-If a user is not in OWNERS, the plugin posts a comment explaining the
-rejection. Valid users from the same command are still assigned.
+**Unassigning:** Users can always unassign themselves. To unassign
+others, the commenter must be an OWNERS reviewer/approver for the
+changed files (or a repo admin). Unauthorized attempts to unassign
+others are rejected with a comment.
 
 ## Configuration
 
