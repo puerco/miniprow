@@ -311,7 +311,13 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// check_suite/check_run events — these fire after label changes
 	// have settled, avoiding races where a label removal hasn't
 	// propagated yet (e.g. /override cancel + immediate evaluation).
-	if conclusion == "success" && !noCI && cfg.IsAutoMerge() {
+	// Only attempt merge from events where labels have settled.
+	// issue_comment events are when our own plugins are still modifying
+	// labels (e.g. /hold adding a label in the same dispatch cycle).
+	// pull_request labeled/unlabeled events fire AFTER the label change
+	// has propagated, making them safe for merge decisions.
+	canMerge := eventType != plugins.EventIssueComment
+	if conclusion == "success" && canMerge && !noCI && cfg.IsAutoMerge() {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		// Build a state fingerprint from SHA + sorted label names so
 		// that any label change (hold, override, lgtm, approved) also
