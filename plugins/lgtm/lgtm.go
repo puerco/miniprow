@@ -269,11 +269,20 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		}
 	}
 
-	// Check /lgtm comments.
+	// Check /lgtm comments — verify the commenter is authorized.
 	comments, err := listIssueComments(ctx, client, pr.Owner, pr.Repo, pr.Number)
 	if err != nil {
 		return nil, fmt.Errorf("listing comments: %w", err)
 	}
+
+	// Load OWNERS tree and changed files for authorization checks.
+	var tree *owners.Tree
+	var paths []string
+	if p.trees != nil {
+		tree, _ = p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
+		paths, _ = listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	}
+
 	for _, c := range comments {
 		commenter := c.GetUser().GetLogin()
 		if !cfg.LGTM.AllowAuthor && equalFoldNonEmpty(commenter, pr.Author) {
@@ -281,10 +290,17 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		}
 		cmds := commands.Parse(c.GetBody())
 		for _, cmd := range cmds {
-			if cmd.Name == Name && !cmd.Cancel {
-				// We don't re-verify full authorisation here (would
-				// need installation ID), but the comment's existence
-				// from a non-author is a reasonable signal.
+			if cmd.Name != Name || cmd.Cancel {
+				continue
+			}
+			// Verify the commenter is a collaborator or OWNERS member.
+			isCollab, _, _ := client.Repositories.IsCollaborator(ctx, pr.Owner, pr.Repo, commenter)
+			isOwner := false
+			if tree != nil {
+				isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, commenter)
+				isOwner = owners.IsReviewerOrAdmin(tree, commenter, paths, isAdmin)
+			}
+			if isCollab || isOwner {
 				return []plugins.LabelAssertion{{
 					Label:    Label,
 					Required: true,
