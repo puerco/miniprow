@@ -35,14 +35,23 @@ var defaultRequiredLabels = []string{"lgtm", "approved"}
 type Config struct {
 	Plugins        []string    `json:"plugins,omitempty"`
 	RequiredLabels []string    `json:"required_labels,omitempty"`
-	LGTM           LGTMConfig  `json:"lgtm,omitzero"`
-	Merge          MergeConfig `json:"merge,omitzero"`
+	LGTM    LGTMConfig    `json:"lgtm,omitzero"`
+	Approve ApproveConfig `json:"approve,omitzero"`
+	Merge   MergeConfig   `json:"merge,omitzero"`
 }
 
 // LGTMConfig configures the lgtm plugin.
 type LGTMConfig struct {
 	// AllowAuthor lets a PR author /lgtm their own PR. Defaults to false.
 	AllowAuthor bool `json:"allow_author,omitempty"`
+}
+
+// ApproveConfig configures the approve plugin.
+type ApproveConfig struct {
+	// AutoApproveOwners automatically applies the "approved" label when
+	// a PR is opened (or updated) by a user who is listed as an approver
+	// in OWNERS for all changed files. Defaults to false.
+	AutoApproveOwners bool `json:"auto_approve_owners,omitempty"`
 }
 
 // MergeConfig configures the merge plugin.

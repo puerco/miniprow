@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
 // SPDX-License-Identifier: Apache-2.0
 
-// Package approve implements the /approve slash command. An "/approve"
-// comment on a pull request causes miniprow to add the "approved"
-// label, provided the commenter is listed as an approver in the OWNERS
-// tree for the set of files changed by the PR. "/approve cancel"
-// removes the label.
+// Package approve implements the /approve slash command and optional
+// auto-approval for OWNERS-listed PR authors.
+//
+// An "/approve" comment on a pull request causes miniprow to add the
+// "approved" label, provided the commenter is listed as an approver in
+// the OWNERS tree for the set of files changed by the PR.
+// "/approve cancel" removes the label.
+//
+// When `approve.auto_approve_owners` is true in `.miniprow.yaml`, the
+// plugin also listens for pull_request events (opened/synchronize) and
+// automatically applies the "approved" label if the PR author is an
+// approver for all changed files.
 //
 // OWNERS are always read from the repository's main branch. A PR author
-// may not approve their own PR.
+// may not manually /approve their own PR (auto-approval is distinct).
 package approve
 
 import (
@@ -66,11 +73,22 @@ func (*Plugin) Labels() []plugins.Label {
 
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
-	return t == plugins.EventIssueComment
+	return t == plugins.EventIssueComment || t == plugins.EventPullRequest
 }
 
 // Handle implements plugins.Plugin.
-func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config) error {
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	switch ev.Type {
+	case plugins.EventIssueComment:
+		return p.handleComment(ctx, ev, cfg)
+	case plugins.EventPullRequest:
+		return p.handlePullRequest(ctx, ev, cfg)
+	}
+	return nil
+}
+
+// handleComment processes /approve commands from PR comments.
+func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, _ *config.Config) error {
 	ic := ev.IssueComment
 	if ic == nil {
 		return errors.New("issue comment payload missing")
@@ -116,8 +134,6 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config
 		return reject(ctx, client, owner, repo, number, commenter, "you may not /approve your own pull request")
 	}
 
-	// Fetch PR changed files and the OWNERS tree. Both must agree that
-	// the commenter is an approver of every changed path.
 	paths, err := listChangedFiles(ctx, client, owner, repo, number)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
@@ -140,6 +156,64 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, _ *config.Config
 	if cmd.Cancel {
 		return removeLabel(ctx, client, owner, repo, number, Label)
 	}
+	return addLabel(ctx, client, owner, repo, number, Label)
+}
+
+// handlePullRequest auto-approves PRs when the author is an approver
+// for all changed files and auto_approve_owners is enabled.
+func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	if !cfg.Approve.AutoApproveOwners {
+		return nil
+	}
+
+	pr := ev.PullRequest
+	if pr == nil {
+		return errors.New("pull request payload missing")
+	}
+
+	action := pr.GetAction()
+	if action != "opened" && action != "synchronize" && action != "reopened" {
+		return nil
+	}
+
+	owner := pr.GetRepo().GetOwner().GetLogin()
+	repo := pr.GetRepo().GetName()
+	number := pr.GetNumber()
+	author := pr.GetPullRequest().GetUser().GetLogin()
+
+	log := clog.FromContext(ctx).With(
+		"repo", owner+"/"+repo,
+		"pr", number,
+		"author", author,
+	)
+	ctx = clog.WithLogger(ctx, log)
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(paths) == 0 {
+		log.InfoContext(ctx, "auto-approve: no changed files found, skipping")
+		return nil
+	}
+
+	tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
+	if err != nil {
+		return fmt.Errorf("loading OWNERS tree: %w", err)
+	}
+
+	approvers := tree.ApproversForPaths(paths)
+	if !containsFold(approvers, author) {
+		log.InfoContext(ctx, "auto-approve: author is not an approver for all changed files")
+		return nil
+	}
+
+	log.InfoContext(ctx, "auto-approve: author is an approver, applying label")
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
