@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/chainguard-dev/clog"
 	"github.com/google/go-github/v84/github"
@@ -33,11 +34,20 @@ const Name = "merge-status"
 type Plugin struct {
 	factory  plugins.ClientFactory
 	registry *plugins.Registry
+
+	// mergeFailNotified tracks PRs where we already posted a
+	// merge-failure comment to avoid infinite comment loops.
+	mergeFailMu       sync.Mutex
+	mergeFailNotified map[string]bool // key = "owner/repo#number"
 }
 
 // New returns a merge-status plugin.
 func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
-	return &Plugin{factory: factory, registry: registry}
+	return &Plugin{
+		factory:           factory,
+		registry:          registry,
+		mergeFailNotified: map[string]bool{},
+	}
 }
 
 // Name implements plugins.Plugin.
@@ -276,18 +286,8 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 	if conclusion == "success" {
 		if err := p.tryMerge(ctx, client, pr, cfg); err != nil {
 			log.ErrorContext(ctx, "merge attempt failed", "err", err)
-			// If merge failed due to 403, post a comment explaining
-			// the likely cause (branch protection blocking the merge).
 			if strings.Contains(err.Error(), "403") {
-				msg := "Merge failed: GitHub rejected the merge request (403). " +
-					"This usually means branch protection has `enforce_admins` enabled " +
-					"and a non-required check is failing. The `/override` label only " +
-					"affects miniprow's own check — GitHub's merge API independently " +
-					"enforces that all checks pass when `enforce_admins` is on.\n\n" +
-					"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
-				_, _, _ = client.Issues.CreateComment(ctx, pr.owner, pr.repo, pr.number, &github.IssueComment{
-					Body: github.Ptr(msg),
-				})
+				p.notifyMergeFailOnce(ctx, client, pr)
 			}
 		}
 	}
@@ -322,6 +322,30 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 
 	log.InfoContext(ctx, "attempting merge", "pr", pr.number)
 	return mgr.Merge(ctx, prData)
+}
+
+func (p *Plugin) notifyMergeFailOnce(ctx context.Context, client *github.Client, pr prRef) {
+	key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
+	p.mergeFailMu.Lock()
+	if p.mergeFailNotified[key] {
+		p.mergeFailMu.Unlock()
+		return
+	}
+	p.mergeFailNotified[key] = true
+	p.mergeFailMu.Unlock()
+
+	msg := "Merge failed: GitHub rejected the merge request (403). " +
+		"This usually means branch protection has `enforce_admins` enabled " +
+		"and a non-required check is failing. The `/override` label only " +
+		"affects miniprow's own check — GitHub's merge API independently " +
+		"enforces that all checks pass when `enforce_admins` is on.\n\n" +
+		"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
+	_, _, err := client.Issues.CreateComment(ctx, pr.owner, pr.repo, pr.number, &github.IssueComment{
+		Body: github.Ptr(msg),
+	})
+	if err != nil {
+		clog.FromContext(ctx).ErrorContext(ctx, "posting merge failure comment", "err", err)
+	}
 }
 
 func labelSet(ctx context.Context, client *github.Client, owner, repo string, number int) (map[string]struct{}, error) {
