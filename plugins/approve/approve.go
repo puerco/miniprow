@@ -112,7 +112,7 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	if !ic.GetIssue().IsPullRequest() {
 		return nil
 	}
-	if ic.GetAction() != "created" && ic.GetAction() != "edited" {
+	if ic.GetAction() != "created" {
 		return nil
 	}
 

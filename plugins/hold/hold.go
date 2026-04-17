@@ -81,7 +81,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	if !ic.GetIssue().IsPullRequest() {
 		return nil
 	}
-	if ic.GetAction() != "created" && ic.GetAction() != "edited" {
+	if ic.GetAction() != "created" {
 		return nil
 	}
 
