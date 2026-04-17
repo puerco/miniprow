@@ -20,6 +20,10 @@ import (
 // OWNERS-listed approver has /approve'd all changed files.
 const ApprovedLabel = "approved"
 
+// OverrideLabel is the label applied by the override plugin to bypass
+// failing check runs.
+const OverrideLabel = "override/checks"
+
 // PullRequest abstracts a PR to handle it internally in the manager
 type PullRequest struct {
 	Number        int
@@ -157,9 +161,28 @@ func (m *Manager) ReadyToMerge(ctx context.Context, pr *PullRequest) (bool, erro
 		return false, fmt.Errorf("ensuring pr data: %w", err)
 	}
 
-	checks, err := m.ChecksPass(ctx, pr)
+	pending, failed, err := m.ChecksStatus(ctx, pr)
 	if err != nil {
 		return false, fmt.Errorf("reading check status: %w", err)
+	}
+
+	// Pending checks always block — even with an override.
+	if pending {
+		m.Log(ctx, "Not merging: %s/%s#%d has checks still running", pr.Owner, pr.Repo, pr.Number)
+		return false, nil
+	}
+
+	checks := !failed
+	// When the override/checks label is present, skip failures.
+	if failed {
+		labels, err := m.labelSet(ctx, pr)
+		if err != nil {
+			return false, fmt.Errorf("checking override label: %w", err)
+		}
+		if _, ok := labels[OverrideLabel]; ok {
+			m.Log(ctx, "%s/%s#%d has checks overridden", pr.Owner, pr.Repo, pr.Number)
+			checks = true
+		}
 	}
 
 	conditions, err := m.ConditionsPass(ctx, pr)
@@ -181,30 +204,31 @@ func (m *Manager) ReadyToMerge(ctx context.Context, pr *PullRequest) (bool, erro
 	return false, nil
 }
 
-// ChecksPass checks the last check runs on a PR to see if all are completed and
-// if all were successful or at least neutral, otherwise returns false.
-func (m *Manager) ChecksPass(ctx context.Context, pr *PullRequest) (bool, error) {
+// ChecksStatus reports whether any check runs are still pending or have
+// failed. The miniprow check itself is excluded.
+func (m *Manager) ChecksStatus(ctx context.Context, pr *PullRequest) (pending bool, failed bool, err error) {
 	if pr.HeadCommitSHA == "" {
-		return false, errors.New("pr does not have its head commit sha")
+		return false, false, errors.New("pr does not have its head commit sha")
 	}
 
 	runData, _, err := m.client.Checks.ListCheckRunsForRef(ctx, pr.Owner, pr.Repo, pr.HeadCommitSHA, nil)
 	if err != nil {
-		return false, fmt.Errorf("listing check runs of PR %d", pr.Number)
+		return false, false, fmt.Errorf("listing check runs of PR %d", pr.Number)
 	}
 
 	for _, r := range runData.CheckRuns {
-		if r.GetStatus() != "completed" {
-			m.Log(ctx, "Not merging: At least one check from %s/%s#%d has not completed yet", pr.Owner, pr.Repo, pr.Number)
-			return false, nil
+		if r.GetName() == "miniprow" {
+			continue
 		}
-
+		if r.GetStatus() != "completed" {
+			pending = true
+			continue
+		}
 		if r.GetConclusion() != "success" && r.GetConclusion() != "neutral" {
-			m.Log(ctx, "Not merging: At least one check from %s/%s#%d did not succeed", pr.Owner, pr.Repo, pr.Number)
-			return false, nil
+			failed = true
 		}
 	}
-	return true, nil
+	return pending, failed, nil
 }
 
 // ConditionsPass returns true when all labels listed in

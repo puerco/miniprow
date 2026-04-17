@@ -19,6 +19,7 @@ import (
 
 	"github.com/carabiner-dev/miniprow/pkg/config"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
+	"github.com/carabiner-dev/miniprow/plugins/override"
 )
 
 // CheckName is the name of the check run posted on the PR.
@@ -201,9 +202,17 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 	}
 
 	// 2. Check whether other check runs pass (excluding our own).
-	checksOK, checkDetail := evaluateChecks(ctx, client, pr.owner, pr.repo, sha)
-	if !checksOK {
-		problems = append(problems, checkDetail)
+	// Pending checks always block. Failed checks can be overridden
+	// when the override/checks label is present.
+	overridden := override.IsOverridden(labels)
+	cr := evaluateCheckRuns(ctx, client, pr.owner, pr.repo, sha)
+	if cr.pending != "" {
+		problems = append(problems, cr.pending)
+	}
+	if cr.failed != "" && !overridden {
+		problems = append(problems, cr.failed)
+	} else if cr.failed != "" && overridden {
+		log.InfoContext(ctx, "checks failing but override is active, skipping failures")
 	}
 
 	// 3. Audit: ask all plugins if labels match the PR state.
@@ -283,21 +292,35 @@ func labelSet(ctx context.Context, client *github.Client, owner, repo string, nu
 	return out, nil
 }
 
-func evaluateChecks(ctx context.Context, client *github.Client, owner, repo, sha string) (ok bool, detail string) {
+// checkResult holds the evaluation of all check runs on a commit.
+type checkResult struct {
+	// pending is non-empty when at least one check hasn't completed.
+	pending string
+	// failed is non-empty when at least one completed check didn't succeed.
+	failed string
+}
+
+func evaluateCheckRuns(ctx context.Context, client *github.Client, owner, repo, sha string) checkResult {
 	runData, _, err := client.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, nil)
 	if err != nil {
-		return false, fmt.Sprintf("Error listing checks: %v", err)
+		return checkResult{failed: fmt.Sprintf("Error listing checks: %v", err)}
 	}
+	var result checkResult
 	for _, r := range runData.CheckRuns {
 		if r.GetName() == CheckName {
 			continue // skip our own check
 		}
 		if r.GetStatus() != "completed" {
-			return false, fmt.Sprintf("Check %q has not completed yet", r.GetName())
+			if result.pending == "" {
+				result.pending = fmt.Sprintf("Check %q has not completed yet", r.GetName())
+			}
+			continue
 		}
 		if r.GetConclusion() != "success" && r.GetConclusion() != "neutral" {
-			return false, fmt.Sprintf("Check %q concluded with %q", r.GetName(), r.GetConclusion())
+			if result.failed == "" {
+				result.failed = fmt.Sprintf("Check %q concluded with %q", r.GetName(), r.GetConclusion())
+			}
 		}
 	}
-	return true, ""
+	return result
 }

@@ -26,7 +26,7 @@ const (
 )
 
 // Default plugin set applied when the config does not list plugins.
-var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "help"}
+var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "help"}
 
 // Default required labels applied when the config does not list any.
 var defaultRequiredLabels = []string{"lgtm", "approved"}
@@ -41,8 +41,9 @@ type Config struct {
 	AdminsAreApprovers *bool `json:"admins_are_approvers,omitempty"`
 	LGTM    LGTMConfig    `json:"lgtm,omitzero"`
 	Approve ApproveConfig `json:"approve,omitzero"`
-	Review  ReviewConfig  `json:"review,omitzero"`
-	Merge   MergeConfig   `json:"merge,omitzero"`
+	Review   ReviewConfig   `json:"review,omitzero"`
+	Override OverrideConfig `json:"override,omitzero"`
+	Merge    MergeConfig    `json:"merge,omitzero"`
 }
 
 // LGTMConfig configures the lgtm plugin.
@@ -84,6 +85,13 @@ type ReviewConfig struct {
 	// ReviewerLabels are applied when a GitHub UI approval comes from
 	// an OWNERS-listed reviewer (but not approver). Defaults to ["lgtm"].
 	ReviewerLabels []string `json:"reviewer_labels,omitempty"`
+}
+
+// OverrideConfig configures the override plugin.
+type OverrideConfig struct {
+	// Allow lists users (case-insensitive GitHub logins) who may use
+	// /override. When empty, /override is disabled for everyone.
+	Allow []string `json:"allow,omitempty"`
 }
 
 // MergeConfig configures the merge plugin.

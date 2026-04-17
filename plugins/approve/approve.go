@@ -147,7 +147,7 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	}
 
 	if strings.EqualFold(commenter, author) {
-		return reject(ctx, client, owner, repo, number, commenter, "you may not /approve your own pull request")
+		return reject(ctx, client, owner, repo, number, commenter, "you may not `/approve` your own pull request")
 	}
 
 	paths, err := listChangedFiles(ctx, client, owner, repo, number)

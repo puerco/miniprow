@@ -13,6 +13,8 @@ re-execution of quoted commands.
 | `/approve cancel` | Removes the `approved` label |
 | `/hold` | Adds the `do-not-merge/hold` label, preventing merge |
 | `/hold cancel` | Removes the `do-not-merge/hold` label |
+| `/override` | Bypasses failing check runs (authorized users only) |
+| `/override cancel` | Removes the check override |
 | `/help` | Lists all available commands and enabled plugins |
 | `/help <plugin>` | Shows detailed help for a specific plugin |
 | `/help repo-setup` | Checks if the repository is configured correctly for miniprow |
@@ -25,6 +27,7 @@ re-execution of quoted commands.
   changed by the PR.
 - `/hold` — the PR author, or any OWNERS reviewer/approver for the
   changed files.
+- `/override` — only users listed in `override.allow` in `.miniprow.yaml`.
 - `/help` — anyone.
 
 ## Notes
