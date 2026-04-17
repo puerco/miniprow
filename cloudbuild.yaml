@@ -30,9 +30,15 @@ steps:
         curl -sSfL "https://github.com/ko-build/ko/releases/download/v$${KO_VERSION}/ko_$${KO_VERSION}_Linux_x86_64.tar.gz" | tar -xzf - -C /usr/local/bin ko
 
         # Build and push multi-arch image
-        ko build ./cmd/server \
+        IMAGE=$(ko build ./cmd/server \
           --bare \
-          --platform=linux/amd64
+          --platform=linux/amd64)
+        echo "Built: $${IMAGE}"
+
+        # Deploy the new image to Cloud Run
+        gcloud run services update ${_SERVICE_NAME} \
+          --region=${_REGION} \
+          --image="$${IMAGE}"
     env:
       - 'KO_DOCKER_REPO=${_REGISTRY}/miniprow'
       - 'GOPROXY=https://proxy.golang.org,direct'
@@ -43,4 +49,6 @@ options:
 timeout: '1200s'  # 20 minutes
 
 substitutions:
-  _REGISTRY: ''  # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
+  _REGISTRY: ''                # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
+  _SERVICE_NAME: 'miniprow'   # Cloud Run service name
+  _REGION: 'us-central1'      # Cloud Run region
