@@ -68,11 +68,22 @@ func (*Plugin) Labels() []plugins.Label {
 
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
-	return t == plugins.EventIssueComment
+	return t == plugins.EventIssueComment || t == plugins.EventPullRequest
 }
 
 // Handle implements plugins.Plugin.
 func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	switch ev.Type {
+	case plugins.EventIssueComment:
+		return p.handleComment(ctx, ev, cfg)
+	case plugins.EventPullRequest:
+		return p.handlePullRequest(ctx, ev, cfg)
+	}
+	return nil
+}
+
+// handleComment processes /lgtm commands from PR comments.
+func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
 	ic := ev.IssueComment
 	if ic == nil {
 		return errors.New("issue comment payload missing")
@@ -127,6 +138,65 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		return removeLabel(ctx, client, owner, repo, number, Label)
 	}
 	return addLabel(ctx, client, owner, repo, number, Label)
+}
+
+// handlePullRequest auto-applies lgtm when the author is a reviewer or
+// approver in OWNERS for any changed file and auto_lgtm_owners is enabled.
+func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	if !cfg.LGTM.AutoLGTMOwners {
+		return nil
+	}
+
+	pr := ev.PullRequest
+	if pr == nil {
+		return errors.New("pull request payload missing")
+	}
+
+	action := pr.GetAction()
+	if action != "opened" && action != "synchronize" && action != "reopened" {
+		return nil
+	}
+
+	owner := pr.GetRepo().GetOwner().GetLogin()
+	repo := pr.GetRepo().GetName()
+	number := pr.GetNumber()
+	author := pr.GetPullRequest().GetUser().GetLogin()
+
+	log := clog.FromContext(ctx).With(
+		"repo", owner+"/"+repo,
+		"pr", number,
+		"author", author,
+	)
+	ctx = clog.WithLogger(ctx, log)
+
+	if p.trees == nil {
+		return nil
+	}
+
+	tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
+	if err != nil {
+		return fmt.Errorf("loading OWNERS: %w", err)
+	}
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return fmt.Errorf("listing changed files: %w", err)
+	}
+
+	for _, path := range paths {
+		if tree.RoleFor(author, path) != owners.RoleNone {
+			log.InfoContext(ctx, "auto-lgtm: author is an OWNERS reviewer/approver, applying label")
+			return addLabel(ctx, client, owner, repo, number, Label)
+		}
+	}
+
+	log.InfoContext(ctx, "auto-lgtm: author is not in OWNERS for any changed file")
+	return nil
 }
 
 // authorise returns (ok, reason, err). reason is used in the comment

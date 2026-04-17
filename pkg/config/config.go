@@ -44,6 +44,11 @@ type Config struct {
 type LGTMConfig struct {
 	// AllowAuthor lets a PR author /lgtm their own PR. Defaults to false.
 	AllowAuthor bool `json:"allow_author,omitempty"`
+
+	// AutoLGTMOwners automatically applies the "lgtm" label when a PR
+	// is opened (or updated) by a user listed as a reviewer or approver
+	// in OWNERS for any of the changed files. Defaults to false.
+	AutoLGTMOwners bool `json:"auto_lgtm_owners,omitempty"`
 }
 
 // ApproveConfig configures the approve plugin.

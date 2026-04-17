@@ -318,7 +318,10 @@ func TestHandles(t *testing.T) {
 	if !p.Handles(plugins.EventIssueComment) {
 		t.Fatal("should handle issue_comment")
 	}
-	if p.Handles(plugins.EventPullRequest) {
-		t.Fatal("should not handle pull_request")
+	if !p.Handles(plugins.EventPullRequest) {
+		t.Fatal("should handle pull_request")
+	}
+	if p.Handles(plugins.EventPush) {
+		t.Fatal("should not handle push")
 	}
 }
