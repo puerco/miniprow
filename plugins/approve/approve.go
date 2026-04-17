@@ -73,8 +73,8 @@ func (*Plugin) Help() string {
 **Who can use it:** users listed as approvers in OWNERS for the files changed by the PR.
 
 **Notes:**
-- PR authors cannot ` + "`/approve`" + ` their own PRs
-- When ` + "`approve.auto_approve_owners`" + ` is enabled, the label is auto-applied on PRs from OWNERS approvers
+- PR authors cannot ` + "`/approve`" + ` their own PRs by default (configurable via ` + "`approve.allow_author`" + ` or ` + "`approve.self_allow`" + `)
+- When ` + "`approve.auto_apply`" + ` is enabled, the label is auto-applied for users who can self-approve
 - OWNERS files are always read from the repository's main branch`
 }
 
@@ -162,13 +162,12 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
 	isApprover := owners.IsApproverOrAdmin(tree, commenter, paths, isAdmin)
 
-	// Self-approval is blocked unless auto_approve_owners is enabled
-	// and the author qualifies and is in the allow list.
+	// Self-approval: check config and OWNERS.
 	if strings.EqualFold(commenter, author) {
-		if !cfg.Approve.AutoApproveOwners || !isApprover || !inAllowList(cfg.Approve.Allow, commenter) {
+		if !cfg.Approve.CanSelfApprove(commenter) || !isApprover {
 			return reject(ctx, client, owner, repo, number, commenter, "you may not `/approve` your own pull request")
 		}
-		log.InfoContext(ctx, "self-approve allowed via auto_approve_owners config")
+		log.InfoContext(ctx, "self-approve allowed")
 	} else if !isApprover {
 		return reject(ctx, client, owner, repo, number, commenter,
 			"you are not listed as an approver in OWNERS for the changed files")
@@ -180,10 +179,10 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
-// handlePullRequest auto-approves PRs when the author is an approver
-// for all changed files and auto_approve_owners is enabled.
+// handlePullRequest auto-approves PRs when auto_apply is enabled and
+// the author would be allowed to self /approve.
 func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
-	if !cfg.Approve.AutoApproveOwners {
+	if !cfg.Approve.AutoApply {
 		return nil
 	}
 
@@ -208,6 +207,12 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		"author", author,
 	)
 	ctx = clog.WithLogger(ctx, log)
+
+	// Auto-apply uses the same self-approve authorization.
+	if !cfg.Approve.CanSelfApprove(author) {
+		log.InfoContext(ctx, "auto-approve: author not allowed to self-approve")
+		return nil
+	}
 
 	client, err := p.factory.InstallationClient(ctx, ev.Installation)
 	if err != nil {
@@ -234,12 +239,7 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return nil
 	}
 
-	if !inAllowList(cfg.Approve.Allow, author) {
-		log.InfoContext(ctx, "auto-approve: author is an approver but not in allow list")
-		return nil
-	}
-
-	log.InfoContext(ctx, "auto-approve: author is an approver, applying label")
+	log.InfoContext(ctx, "auto-approve: applying label")
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
@@ -260,14 +260,14 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		return nil, nil
 	}
 
-	// Check auto-approve: author is an approver for all changed files.
-	if cfg.Approve.AutoApproveOwners {
+	// Check self/auto-approve: author is allowed and is an OWNERS approver.
+	if cfg.Approve.CanSelfApprove(pr.Author) {
 		isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, pr.Author)
-		if owners.IsApproverOrAdmin(tree, pr.Author, paths, isAdmin) && inAllowList(cfg.Approve.Allow, pr.Author) {
+		if owners.IsApproverOrAdmin(tree, pr.Author, paths, isAdmin) {
 			return []plugins.LabelAssertion{{
 				Label:    Label,
 				Required: true,
-				Reason:   fmt.Sprintf("auto-approve: author %s is an OWNERS approver for all changed files", pr.Author),
+				Reason:   fmt.Sprintf("self-approve: author %s is an OWNERS approver for all changed files", pr.Author),
 			}}, nil
 		}
 	}

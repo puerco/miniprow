@@ -48,31 +48,63 @@ type Config struct {
 
 // LGTMConfig configures the lgtm plugin.
 type LGTMConfig struct {
-	// AllowAuthor lets a PR author /lgtm their own PR. Defaults to false.
+	// AllowAuthor lets any OWNERS reviewer/approver /lgtm their own PR.
+	// Defaults to false.
 	AllowAuthor bool `json:"allow_author,omitempty"`
 
-	// AutoLGTMReviewers automatically applies the "lgtm" label when a
-	// PR is opened (or updated) by a user listed as a reviewer or
-	// approver in OWNERS for any of the changed files. Defaults to false.
-	AutoLGTMReviewers bool `json:"auto_lgtm_reviewers,omitempty"`
+	// SelfAllow lists specific users (case-insensitive GitHub logins)
+	// who may /lgtm their own PR. When non-empty, implies allow_author
+	// for these users. The user must still be an OWNERS reviewer/approver.
+	SelfAllow []string `json:"self_allow,omitempty"`
 
-	// Allow restricts auto-lgtm to the listed users (case-insensitive
-	// GitHub logins). When empty or nil, any OWNERS reviewer/approver
-	// is eligible for auto-lgtm.
-	Allow []string `json:"allow,omitempty"`
+	// AutoApply automatically applies the "lgtm" label when a PR is
+	// opened or updated, for any user who would be allowed to self
+	// /lgtm (via allow_author or self_allow). Defaults to false.
+	AutoApply bool `json:"auto_apply,omitempty"`
+}
+
+// CanSelfLGTM reports whether user is allowed to /lgtm their own PR.
+// The caller must separately verify the user has an OWNERS role.
+func (c LGTMConfig) CanSelfLGTM(user string) bool {
+	if len(c.SelfAllow) > 0 {
+		return containsFold(c.SelfAllow, user)
+	}
+	return c.AllowAuthor
 }
 
 // ApproveConfig configures the approve plugin.
 type ApproveConfig struct {
-	// AutoApproveOwners automatically applies the "approved" label when
-	// a PR is opened (or updated) by a user who is listed as an approver
-	// in OWNERS for all changed files. Defaults to false.
-	AutoApproveOwners bool `json:"auto_approve_owners,omitempty"`
+	// AllowAuthor lets any OWNERS approver /approve their own PR.
+	// Defaults to false.
+	AllowAuthor bool `json:"allow_author,omitempty"`
 
-	// Allow restricts auto-approve to the listed users (case-insensitive
-	// GitHub logins). When empty or nil, any OWNERS approver is eligible
-	// for auto-approve.
-	Allow []string `json:"allow,omitempty"`
+	// SelfAllow lists specific users (case-insensitive GitHub logins)
+	// who may /approve their own PR. When non-empty, implies allow_author
+	// for these users. The user must still be an OWNERS approver.
+	SelfAllow []string `json:"self_allow,omitempty"`
+
+	// AutoApply automatically applies the "approved" label when a PR is
+	// opened or updated, for any user who would be allowed to self
+	// /approve (via allow_author or self_allow). Defaults to false.
+	AutoApply bool `json:"auto_apply,omitempty"`
+}
+
+// CanSelfApprove reports whether user is allowed to /approve their own PR.
+// The caller must separately verify the user is an OWNERS approver.
+func (c ApproveConfig) CanSelfApprove(user string) bool {
+	if len(c.SelfAllow) > 0 {
+		return containsFold(c.SelfAllow, user)
+	}
+	return c.AllowAuthor
+}
+
+func containsFold(list []string, s string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReviewConfig configures the review plugin that maps GitHub UI

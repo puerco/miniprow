@@ -68,9 +68,9 @@ func (*Plugin) Help() string {
 **Who can use it:** repository collaborators, org members, or anyone listed as a reviewer/approver in OWNERS.
 
 **Notes:**
-- By default, PR authors cannot ` + "`/lgtm`" + ` their own PRs (configurable via ` + "`lgtm.allow_author`" + `)
+- By default, PR authors cannot ` + "`/lgtm`" + ` their own PRs (configurable via ` + "`lgtm.allow_author`" + ` or ` + "`lgtm.self_allow`" + `)
 - The ` + "`lgtm`" + ` label is automatically removed when new commits are pushed (stale-lgtm)
-- When ` + "`lgtm.auto_lgtm_reviewers`" + ` is enabled, the label is auto-applied on PRs from OWNERS reviewers/approvers`
+- When ` + "`lgtm.auto_apply`" + ` is enabled, the label is auto-applied for users who can self-lgtm`
 }
 
 // Labels implements plugins.LabelProvider.
@@ -141,32 +141,29 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	commenter := ic.GetComment().GetUser().GetLogin()
 	author := ic.GetIssue().GetUser().GetLogin()
 
-	// Self-lgtm check: blocked unless allow_author is true, or
-	// auto_lgtm_reviewers is enabled and the author qualifies.
-	if equalFoldNonEmpty(commenter, author) && !cfg.LGTM.AllowAuthor {
-		if cfg.LGTM.AutoLGTMReviewers && inAllowList(cfg.LGTM.Allow, commenter) {
-			// Check OWNERS/admin status.
-			isReviewer := false
-			if p.trees != nil {
-				tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
-				if err == nil {
-					paths, err := listChangedFiles(ctx, client, owner, repo, number)
-					if err == nil {
-						isAdmin := plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
-						isReviewer = owners.IsReviewerOrAdmin(tree, commenter, paths, isAdmin)
-					}
-				}
-			}
-			if isReviewer {
-				log.InfoContext(ctx, "self-lgtm allowed via auto_lgtm_reviewers config")
-			} else {
-				log.InfoContext(ctx, "rejecting /lgtm", "reason", "you may not /lgtm your own pull request")
-				return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: you may not /lgtm your own pull request", commenter))
-			}
-		} else {
+	if equalFoldNonEmpty(commenter, author) {
+		// Self-lgtm: check if config allows it and user is an OWNERS member.
+		if !cfg.LGTM.CanSelfLGTM(commenter) {
 			log.InfoContext(ctx, "rejecting /lgtm", "reason", "you may not /lgtm your own pull request")
 			return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: you may not /lgtm your own pull request", commenter))
 		}
+		// Verify OWNERS role.
+		isReviewer := false
+		if p.trees != nil {
+			tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
+			if err == nil {
+				paths, err := listChangedFiles(ctx, client, owner, repo, number)
+				if err == nil {
+					isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, owner, repo, commenter)
+					isReviewer = owners.IsReviewerOrAdmin(tree, commenter, paths, isAdmin)
+				}
+			}
+		}
+		if !isReviewer {
+			log.InfoContext(ctx, "rejecting /lgtm", "reason", "you are not in OWNERS")
+			return postComment(ctx, client, owner, repo, number, fmt.Sprintf("@%s: you may not /lgtm your own pull request (not in OWNERS)", commenter))
+		}
+		log.InfoContext(ctx, "self-lgtm allowed")
 	} else {
 		authorised, reason, err := p.authorise(ctx, client, ev.Installation, owner, repo, number, commenter, author, cfg.LGTM)
 		if err != nil {
@@ -184,10 +181,10 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
-// handlePullRequest auto-applies lgtm when the author is a reviewer or
-// approver in OWNERS for any changed file and auto_lgtm_owners is enabled.
+// handlePullRequest auto-applies lgtm when auto_apply is enabled and
+// the author would be allowed to self /lgtm.
 func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
-	if !cfg.LGTM.AutoLGTMReviewers {
+	if !cfg.LGTM.AutoApply {
 		return nil
 	}
 
@@ -227,6 +224,12 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return fmt.Errorf("creating installation client: %w", err)
 	}
 
+	// Auto-apply uses the same self-lgtm authorization.
+	if !cfg.LGTM.CanSelfLGTM(author) {
+		log.InfoContext(ctx, "auto-lgtm: author not allowed to self-lgtm")
+		return nil
+	}
+
 	paths, err := listChangedFiles(ctx, client, owner, repo, number)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
@@ -238,12 +241,7 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return nil
 	}
 
-	if !inAllowList(cfg.LGTM.Allow, author) {
-		log.InfoContext(ctx, "auto-lgtm: author is in OWNERS but not in allow list")
-		return nil
-	}
-
-	log.InfoContext(ctx, "auto-lgtm: author is an OWNERS reviewer/approver, applying label")
+	log.InfoContext(ctx, "auto-lgtm: applying label")
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
@@ -251,8 +249,8 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 // valid /lgtm from an authorised user or meets auto-lgtm conditions,
 // and asserts the "lgtm" label accordingly.
 func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PRAuditInfo, cfg *config.Config) ([]plugins.LabelAssertion, error) {
-	// Check auto-lgtm: author is in OWNERS.
-	if cfg.LGTM.AutoLGTMReviewers && p.trees != nil {
+	// Check auto/self-lgtm: author is allowed and is in OWNERS.
+	if cfg.LGTM.CanSelfLGTM(pr.Author) && p.trees != nil {
 		tree, err := p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
 		if err != nil {
 			return nil, fmt.Errorf("loading OWNERS: %w", err)
@@ -263,13 +261,11 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 		}
 		isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, pr.Author)
 		if owners.IsReviewerOrAdmin(tree, pr.Author, paths, isAdmin) {
-			if inAllowList(cfg.LGTM.Allow, pr.Author) {
-				return []plugins.LabelAssertion{{
-					Label:    Label,
-					Required: true,
-					Reason:   fmt.Sprintf("auto-lgtm: author %s is an OWNERS reviewer/approver", pr.Author),
-				}}, nil
-			}
+			return []plugins.LabelAssertion{{
+				Label:    Label,
+				Required: true,
+				Reason:   fmt.Sprintf("self-lgtm: author %s is an OWNERS reviewer/approver", pr.Author),
+			}}, nil
 		}
 	}
 

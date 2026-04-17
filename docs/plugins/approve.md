@@ -15,25 +15,36 @@ Only users listed as **approvers** in OWNERS for all files changed by
 the PR may `/approve`. The OWNERS tree is walked from each file's
 directory up to the repo root, honoring `no_parent_owners` boundaries.
 
-PR authors cannot `/approve` their own PRs.
+Repo admins are treated as approvers when `admins_are_approvers` is
+true (the default).
 
-## Auto-approve
+## Self-approve
 
-When `approve.auto_approve_owners` is enabled, the `approved` label is
-automatically applied when a PR is opened (or updated) by a user listed
-as an approver in OWNERS for all changed files.
+By default, PR authors cannot `/approve` their own PRs. This can be
+enabled in two ways:
 
-The `approve.allow` list can restrict auto-approve to specific users.
-When empty or absent, any qualifying OWNERS approver triggers
-auto-approve.
+- `approve.allow_author: true` — any OWNERS approver can self-approve.
+- `approve.self_allow: [users]` — only listed users can self-approve
+  (implies `allow_author` for those users).
+
+In all cases the user must still be verified against OWNERS (or be a
+repo admin when `admins_are_approvers` is true).
+
+## Auto-apply
+
+When `approve.auto_apply` is enabled, the `approved` label is
+automatically applied when a PR is opened or updated, for any user who
+would be allowed to self-approve. This is "self-approve without needing
+a comment."
 
 ## Configuration
 
 ```yaml
 approve:
-  auto_approve_owners: false  # auto-apply approved for OWNERS approvers
-  allow:                      # restrict auto-approve to these users
+  allow_author: false        # let any OWNERS approver self-approve
+  self_allow:                # restrict self-approve to these users (implies allow_author)
     - dependabot[bot]
+  auto_apply: false          # auto-apply approved for users who can self-approve
 ```
 
 ## Audit
@@ -41,4 +52,4 @@ approve:
 The approve plugin implements the audit interface. It verifies that the
 `approved` label should be present by checking for a valid `/approve`
 comment from an OWNERS approver, a GitHub UI approval from an OWNERS
-approver, or auto-approve eligibility.
+approver, or self/auto-approve eligibility.

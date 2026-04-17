@@ -17,18 +17,24 @@ The following users may `/lgtm` a PR:
 2. Anyone listed as a reviewer or approver in OWNERS for any of the
    changed files.
 
-PR authors cannot `/lgtm` their own PRs unless `lgtm.allow_author` is
-set to `true` in `.miniprow.yaml`.
+## Self-lgtm
 
-## Auto-lgtm
+By default, PR authors cannot `/lgtm` their own PRs. This can be
+enabled in two ways:
 
-When `lgtm.auto_lgtm_reviewers` is enabled, the `lgtm` label is
-automatically applied when a PR is opened (or updated) by a user listed
-as a reviewer or approver in OWNERS for any of the changed files.
+- `lgtm.allow_author: true` — any OWNERS reviewer/approver can
+  self-lgtm.
+- `lgtm.self_allow: [users]` — only listed users can self-lgtm
+  (implies `allow_author` for those users).
 
-The `lgtm.allow` list can restrict auto-lgtm to specific users (e.g.
-bots). When the list is empty or absent, any qualifying OWNERS
-reviewer/approver triggers auto-lgtm.
+In all cases the user must still be verified against OWNERS (or be a
+repo admin when `admins_are_approvers` is true).
+
+## Auto-apply
+
+When `lgtm.auto_apply` is enabled, the `lgtm` label is automatically
+applied when a PR is opened or updated, for any user who would be
+allowed to self-lgtm. This is "self-lgtm without needing a comment."
 
 ## Stale lgtm
 
@@ -40,14 +46,14 @@ again.
 
 ```yaml
 lgtm:
-  allow_author: false        # let authors /lgtm their own PRs
-  auto_lgtm_reviewers: false # auto-apply lgtm for OWNERS reviewers
-  allow:                     # restrict auto-lgtm to these users
+  allow_author: false        # let any OWNERS reviewer/approver self-lgtm
+  self_allow:                # restrict self-lgtm to these users (implies allow_author)
     - dependabot[bot]
+  auto_apply: false          # auto-apply lgtm for users who can self-lgtm
 ```
 
 ## Audit
 
 The lgtm plugin implements the audit interface. It verifies that the
 `lgtm` label should be present by checking for a valid `/lgtm` comment,
-a GitHub UI approval, or auto-lgtm eligibility.
+a GitHub UI approval, or self/auto-lgtm eligibility.

@@ -233,12 +233,22 @@ func TestLGTMRejectsSelfLGTM(t *testing.T) {
 func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"alice"})
-	p := New(&stubFactory{baseURL: srv.URL}, nil)
+	gh.changed = []string{"pkg/x.go"}
+
+	ownersFile, err := owners.ParseFile([]byte("reviewers: [alice]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := owners.NewTree(map[string]*owners.File{"": ownersFile}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
 
 	cfg := config.Default()
 	cfg.LGTM.AllowAuthor = true
-	err := p.Handle(context.Background(), newEvent("alice", "alice", "/lgtm"), cfg)
-	if err != nil {
+	if err := p.Handle(context.Background(), newEvent("alice", "alice", "/lgtm"), cfg); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	if !gh.labels[Label] {

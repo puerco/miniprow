@@ -81,13 +81,14 @@ required_labels: [lgtm, approved]
 admins_are_approvers: true  # treat repo admins as OWNERS approvers
 
 lgtm:
-  allow_author: false         # let PR authors /lgtm their own PRs
-  auto_lgtm_reviewers: false  # auto-apply lgtm for OWNERS reviewers
-  allow: []                   # restrict auto-lgtm to these users
+  allow_author: false        # let any OWNERS reviewer/approver self-lgtm
+  self_allow: []             # restrict self-lgtm to these users (implies allow_author)
+  auto_apply: false          # auto-apply lgtm for users who can self-lgtm
 
 approve:
-  auto_approve_owners: false  # auto-apply approved for OWNERS approvers
-  allow: []                   # restrict auto-approve to these users
+  allow_author: false        # let any OWNERS approver self-approve
+  self_allow: []             # restrict self-approve to these users (implies allow_author)
+  auto_apply: false          # auto-apply approved for users who can self-approve
 
 review:
   approver_labels: [lgtm, approved]  # labels for GitHub UI approval by OWNERS approver
