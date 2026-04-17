@@ -135,6 +135,18 @@ func (r *Registry) Register(p Plugin) error {
 	return nil
 }
 
+// Get returns the plugin with the given name, or nil if not registered.
+func (r *Registry) Get(name string) Plugin {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.plugins {
+		if p.Name() == name {
+			return p
+		}
+	}
+	return nil
+}
+
 // Names returns the names of registered plugins in registration order.
 func (r *Registry) Names() []string {
 	r.mu.RLock()

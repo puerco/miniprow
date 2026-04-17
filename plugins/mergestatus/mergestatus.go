@@ -40,6 +40,13 @@ func New(factory plugins.ClientFactory) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Help implements plugins.HelpProvider.
+func (*Plugin) Help() string {
+	return `**merge-status** — Merge readiness check
+
+Posts a ` + "`miniprow`" + ` check run on each PR reflecting whether it is ready to merge. The check passes when all required labels are present and all other checks succeed. Add ` + "`miniprow`" + ` as a required status check in branch protection to prevent manual merges.`
+}
+
 // Handles implements plugins.Plugin. We react to any event that can
 // change the merge-readiness of a PR.
 func (*Plugin) Handles(t plugins.EventType) bool {

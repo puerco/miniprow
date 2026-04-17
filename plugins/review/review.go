@@ -51,6 +51,18 @@ func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Help implements plugins.HelpProvider.
+func (*Plugin) Help() string {
+	return `**review** — Maps GitHub UI approvals to labels
+
+When someone clicks "Approve" in the GitHub review UI:
+- **OWNERS approver** (for all changed files) → applies approver labels (default: ` + "`lgtm`" + ` + ` + "`approved`" + `)
+- **OWNERS reviewer** (for any changed file) → applies reviewer labels (default: ` + "`lgtm`" + `)
+- **Non-OWNERS user** → no labels added
+
+Configurable via ` + "`review.approver_labels`" + ` and ` + "`review.reviewer_labels`" + ` in ` + "`.miniprow.yaml`" + `.`
+}
+
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
 	return t == plugins.EventPullRequestReview

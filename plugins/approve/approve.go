@@ -62,6 +62,22 @@ func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Help implements plugins.HelpProvider.
+func (*Plugin) Help() string {
+	return `**approve** — OWNERS-based approval
+
+**Commands:**
+- ` + "`/approve`" + ` — adds the ` + "`approved`" + ` label if you are an approver in OWNERS for all changed files
+- ` + "`/approve cancel`" + ` — removes the ` + "`approved`" + ` label
+
+**Who can use it:** users listed as approvers in OWNERS for the files changed by the PR.
+
+**Notes:**
+- PR authors cannot ` + "`/approve`" + ` their own PRs
+- When ` + "`approve.auto_approve_owners`" + ` is enabled, the label is auto-applied on PRs from OWNERS approvers
+- OWNERS files are always read from the repository's main branch`
+}
+
 // Labels implements plugins.LabelProvider.
 func (*Plugin) Labels() []plugins.Label {
 	return []plugins.Label{{

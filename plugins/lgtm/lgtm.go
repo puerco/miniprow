@@ -57,6 +57,22 @@ func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Help implements plugins.HelpProvider.
+func (*Plugin) Help() string {
+	return `**lgtm** — Looks Good To Me
+
+**Commands:**
+- ` + "`/lgtm`" + ` — adds the ` + "`lgtm`" + ` label (indicates the PR code has been reviewed)
+- ` + "`/lgtm cancel`" + ` — removes the ` + "`lgtm`" + ` label
+
+**Who can use it:** repository collaborators, org members, or anyone listed as a reviewer/approver in OWNERS.
+
+**Notes:**
+- By default, PR authors cannot ` + "`/lgtm`" + ` their own PRs (configurable via ` + "`lgtm.allow_author`" + `)
+- The ` + "`lgtm`" + ` label is automatically removed when new commits are pushed (stale-lgtm)
+- When ` + "`lgtm.auto_lgtm_owners`" + ` is enabled, the label is auto-applied on PRs from OWNERS reviewers/approvers`
+}
+
 // Labels implements plugins.LabelProvider.
 func (*Plugin) Labels() []plugins.Label {
 	return []plugins.Label{{

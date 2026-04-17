@@ -38,6 +38,13 @@ func New(factory plugins.ClientFactory) *Plugin {
 // Name implements plugins.Plugin.
 func (*Plugin) Name() string { return Name }
 
+// Help implements plugins.HelpProvider.
+func (*Plugin) Help() string {
+	return `**stale-lgtm** — Removes stale lgtm on new commits
+
+When new commits are pushed to a PR, the ` + "`lgtm`" + ` label is automatically removed. Reviewers must re-review and ` + "`/lgtm`" + ` again after the update.`
+}
+
 // Handles implements plugins.Plugin.
 func (*Plugin) Handles(t plugins.EventType) bool {
 	return t == plugins.EventPullRequest
