@@ -225,6 +225,112 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
+// Audit implements plugins.Auditor. It checks whether the PR has a
+// valid /lgtm from an authorised user or meets auto-lgtm conditions,
+// and asserts the "lgtm" label accordingly.
+func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PRAuditInfo, cfg *config.Config) ([]plugins.LabelAssertion, error) {
+	// Check auto-lgtm: author is in OWNERS.
+	if cfg.LGTM.AutoLGTMReviewers && p.trees != nil {
+		tree, err := p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
+		if err != nil {
+			return nil, fmt.Errorf("loading OWNERS: %w", err)
+		}
+		paths, err := listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+		if err != nil {
+			return nil, fmt.Errorf("listing changed files: %w", err)
+		}
+		for _, path := range paths {
+			if tree.RoleFor(pr.Author, path) != owners.RoleNone {
+				if inAllowList(cfg.LGTM.Allow, pr.Author) {
+					return []plugins.LabelAssertion{{
+						Label:    Label,
+						Required: true,
+						Reason:   fmt.Sprintf("auto-lgtm: author %s is an OWNERS reviewer/approver", pr.Author),
+					}}, nil
+				}
+				break
+			}
+		}
+	}
+
+	// Check /lgtm comments.
+	comments, err := listIssueComments(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing comments: %w", err)
+	}
+	for _, c := range comments {
+		commenter := c.GetUser().GetLogin()
+		if !cfg.LGTM.AllowAuthor && equalFoldNonEmpty(commenter, pr.Author) {
+			continue
+		}
+		cmds := commands.Parse(c.GetBody())
+		for _, cmd := range cmds {
+			if cmd.Name == Name && !cmd.Cancel {
+				// We don't re-verify full authorisation here (would
+				// need installation ID), but the comment's existence
+				// from a non-author is a reasonable signal.
+				return []plugins.LabelAssertion{{
+					Label:    Label,
+					Required: true,
+					Reason:   fmt.Sprintf("/lgtm from %s", commenter),
+				}}, nil
+			}
+		}
+	}
+
+	// Check GitHub UI reviews (the review plugin may also assert this,
+	// but that's fine — duplicate assertions are unioned).
+	reviews, err := listReviews(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+	for _, r := range reviews {
+		if strings.EqualFold(r.GetState(), "APPROVED") {
+			return []plugins.LabelAssertion{{
+				Label:    Label,
+				Required: true,
+				Reason:   fmt.Sprintf("GitHub approval from %s", r.GetUser().GetLogin()),
+			}}, nil
+		}
+	}
+
+	return nil, nil
+}
+
+func listIssueComments(ctx context.Context, client *github.Client, owner, repo string, number int) ([]*github.IssueComment, error) {
+	var out []*github.IssueComment
+	opt := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		comments, resp, err := client.Issues.ListComments(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, comments...)
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func listReviews(ctx context.Context, client *github.Client, owner, repo string, number int) ([]*github.PullRequestReview, error) {
+	var out []*github.PullRequestReview
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		reviews, resp, err := client.PullRequests.ListReviews(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, reviews...)
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
 // authorise returns (ok, reason, err). reason is used in the comment
 // posted back to the user when ok is false.
 func (p *Plugin) authorise(

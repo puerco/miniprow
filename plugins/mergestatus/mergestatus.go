@@ -29,12 +29,13 @@ const Name = "merge-status"
 
 // Plugin implements plugins.Plugin.
 type Plugin struct {
-	factory plugins.ClientFactory
+	factory  plugins.ClientFactory
+	registry *plugins.Registry
 }
 
 // New returns a merge-status plugin.
-func New(factory plugins.ClientFactory) *Plugin {
-	return &Plugin{factory: factory}
+func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
+	return &Plugin{factory: factory, registry: registry}
 }
 
 // Name implements plugins.Plugin.
@@ -87,6 +88,7 @@ type prRef struct {
 	repo   string
 	number int
 	sha    string
+	author string
 }
 
 // affectedPRs extracts the PRs that need a status update from the event.
@@ -106,6 +108,7 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 			repo:   pr.GetRepo().GetName(),
 			number: pr.GetNumber(),
 			sha:    pr.GetPullRequest().GetHead().GetSHA(),
+			author: pr.GetPullRequest().GetUser().GetLogin(),
 		}}, nil
 
 	case plugins.EventIssueComment:
@@ -163,14 +166,20 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
 	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
 
-	// Resolve head SHA if not available from the event.
+	// Resolve head SHA and author if not available from the event.
 	sha := pr.sha
-	if sha == "" {
+	author := pr.author
+	if sha == "" || author == "" {
 		fullPR, _, err := client.PullRequests.Get(ctx, pr.owner, pr.repo, pr.number)
 		if err != nil {
 			return fmt.Errorf("fetching PR: %w", err)
 		}
-		sha = fullPR.GetHead().GetSHA()
+		if sha == "" {
+			sha = fullPR.GetHead().GetSHA()
+		}
+		if author == "" {
+			author = fullPR.GetUser().GetLogin()
+		}
 	}
 	if sha == "" {
 		return errors.New("could not determine head SHA")
@@ -182,15 +191,37 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 		return fmt.Errorf("listing labels: %w", err)
 	}
 
-	var missing []string
+	var problems []string
+
+	// 1. Required labels from config.
 	for _, required := range cfg.RequiredLabels {
 		if _, ok := labels[strings.ToLower(required)]; !ok {
-			missing = append(missing, required)
+			problems = append(problems, fmt.Sprintf("Missing required label: `%s`", required))
 		}
 	}
 
-	// Check whether other check runs pass (excluding our own).
+	// 2. Check whether other check runs pass (excluding our own).
 	checksOK, checkDetail := evaluateChecks(ctx, client, pr.owner, pr.repo, sha)
+	if !checksOK {
+		problems = append(problems, checkDetail)
+	}
+
+	// 3. Audit: ask all plugins if labels match the PR state.
+	auditInfo := plugins.PRAuditInfo{
+		Owner:  pr.owner,
+		Repo:   pr.repo,
+		Number: pr.number,
+		Author: author,
+		SHA:    sha,
+	}
+	assertions := p.registry.CollectAudit(ctx, client, auditInfo, cfg)
+	missingReq, presentForbid := plugins.EvaluateAudit(assertions, labels)
+	for _, a := range missingReq {
+		problems = append(problems, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
+	}
+	for _, a := range presentForbid {
+		problems = append(problems, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
+	}
 
 	// Build the check run output.
 	var (
@@ -199,21 +230,14 @@ func (p *Plugin) updateStatus(ctx context.Context, client *github.Client, pr prR
 		summary    string
 	)
 
-	if len(missing) == 0 && checksOK {
+	if len(problems) == 0 {
 		conclusion = "success"
 		title = "Ready to merge"
-		summary = "All required labels are present and checks pass."
+		summary = "All required labels are present, checks pass, and audit is clean."
 	} else {
 		conclusion = "failure"
-		var parts []string
-		if len(missing) > 0 {
-			parts = append(parts, fmt.Sprintf("Missing labels: %s", strings.Join(missing, ", ")))
-		}
-		if !checksOK {
-			parts = append(parts, checkDetail)
-		}
 		title = "Not ready to merge"
-		summary = strings.Join(parts, "\n")
+		summary = strings.Join(problems, "\n")
 	}
 
 	log.InfoContext(ctx, "setting merge status", "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])

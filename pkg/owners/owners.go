@@ -32,6 +32,18 @@ const (
 	RoleApprover
 )
 
+// String returns the role name.
+func (r Role) String() string {
+	switch r {
+	case RoleReviewer:
+		return "reviewer"
+	case RoleApprover:
+		return "approver"
+	default:
+		return "none"
+	}
+}
+
 // File is the on-disk representation of a single OWNERS file.
 // Only the fields miniprow currently uses are modelled.
 type File struct {

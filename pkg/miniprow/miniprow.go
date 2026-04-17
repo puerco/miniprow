@@ -72,7 +72,7 @@ func New() (*App, error) {
 		lgtm.New(a, a.owners),
 		approve.New(a, a.owners),
 		stalelgtm.New(a),
-		mergestatus.New(a),
+		mergestatus.New(a, a.registry),
 		review.New(a, a.owners),
 		help.New(a, a.registry),
 	} {

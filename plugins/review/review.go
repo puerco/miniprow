@@ -138,6 +138,72 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	return nil
 }
 
+// Audit implements plugins.Auditor. It checks GitHub UI reviews and
+// asserts labels based on the reviewer's OWNERS role.
+func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PRAuditInfo, cfg *config.Config) ([]plugins.LabelAssertion, error) {
+	tree, err := p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
+	if err != nil {
+		return nil, fmt.Errorf("loading OWNERS: %w", err)
+	}
+
+	paths, err := listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+
+	reviews, err := listReviews(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+
+	var out []plugins.LabelAssertion
+	for _, r := range reviews {
+		if !strings.EqualFold(r.GetState(), "APPROVED") {
+			continue
+		}
+		reviewer := r.GetUser().GetLogin()
+		role := highestRole(tree, reviewer, paths)
+		var labels []string
+		switch role {
+		case owners.RoleApprover:
+			labels = cfg.Review.ApproverLabels
+		case owners.RoleReviewer:
+			labels = cfg.Review.ReviewerLabels
+		default:
+			continue
+		}
+		for _, l := range labels {
+			out = append(out, plugins.LabelAssertion{
+				Label:    l,
+				Required: true,
+				Reason:   fmt.Sprintf("GitHub approval from OWNERS %s %s", role, reviewer),
+			})
+		}
+		break // one valid review is sufficient
+	}
+	return out, nil
+}
+
+func listReviews(ctx context.Context, client *github.Client, owner, repo string, number int) ([]*github.PullRequestReview, error) {
+	var out []*github.PullRequestReview
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		reviews, resp, err := client.PullRequests.ListReviews(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, reviews...)
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
 // highestRole returns the strongest OWNERS role the user has across
 // any of the changed paths. RoleApprover > RoleReviewer > RoleNone.
 // For approver status we require the user to be an approver of ALL

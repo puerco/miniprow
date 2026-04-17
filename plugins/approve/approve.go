@@ -238,6 +238,115 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
+// Audit implements plugins.Auditor. It checks whether the PR has a
+// valid approval (via /approve comment from an OWNERS approver, or via
+// auto-approve) and asserts the "approved" label accordingly.
+func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PRAuditInfo, cfg *config.Config) ([]plugins.LabelAssertion, error) {
+	tree, err := p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
+	if err != nil {
+		return nil, fmt.Errorf("loading OWNERS: %w", err)
+	}
+
+	paths, err := listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+
+	// Check auto-approve: author is an approver for all changed files.
+	if cfg.Approve.AutoApproveOwners {
+		approvers := tree.ApproversForPaths(paths)
+		if containsFold(approvers, pr.Author) && inAllowList(cfg.Approve.Allow, pr.Author) {
+			return []plugins.LabelAssertion{{
+				Label:    Label,
+				Required: true,
+				Reason:   fmt.Sprintf("auto-approve: author %s is an OWNERS approver for all changed files", pr.Author),
+			}}, nil
+		}
+	}
+
+	// Check /approve comments: look for a valid approve from an OWNERS approver.
+	comments, err := listIssueComments(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing comments: %w", err)
+	}
+
+	approvers := tree.ApproversForPaths(paths)
+	for _, c := range comments {
+		commenter := c.GetUser().GetLogin()
+		if strings.EqualFold(commenter, pr.Author) {
+			continue // authors can't approve their own PR
+		}
+		cmds := commands.Parse(c.GetBody())
+		for _, cmd := range cmds {
+			if cmd.Name == Name && !cmd.Cancel && containsFold(approvers, commenter) {
+				return []plugins.LabelAssertion{{
+					Label:    Label,
+					Required: true,
+					Reason:   fmt.Sprintf("/approve from OWNERS approver %s", commenter),
+				}}, nil
+			}
+		}
+	}
+
+	// Check GitHub UI reviews.
+	reviews, err := listReviews(ctx, client, pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+	for _, r := range reviews {
+		if !strings.EqualFold(r.GetState(), "APPROVED") {
+			continue
+		}
+		reviewer := r.GetUser().GetLogin()
+		if containsFold(approvers, reviewer) {
+			return []plugins.LabelAssertion{{
+				Label:    Label,
+				Required: true,
+				Reason:   fmt.Sprintf("GitHub approval from OWNERS approver %s", reviewer),
+			}}, nil
+		}
+	}
+
+	return nil, nil
+}
+
+func listIssueComments(ctx context.Context, client *github.Client, owner, repo string, number int) ([]*github.IssueComment, error) {
+	var out []*github.IssueComment
+	opt := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		comments, resp, err := client.Issues.ListComments(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, comments...)
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func listReviews(ctx context.Context, client *github.Client, owner, repo string, number int) ([]*github.PullRequestReview, error) {
+	var out []*github.PullRequestReview
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		reviews, resp, err := client.PullRequests.ListReviews(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, reviews...)
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
 func listChangedFiles(ctx context.Context, client *github.Client, owner, repo string, number int) ([]string, error) {
 	var out []string
 	opt := &github.ListOptions{PerPage: 100}
