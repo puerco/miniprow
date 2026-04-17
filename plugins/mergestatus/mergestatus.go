@@ -298,8 +298,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// check_suite/check_run events — these fire after label changes
 	// have settled, avoiding races where a label removal hasn't
 	// propagated yet (e.g. /override cancel + immediate evaluation).
-	canMerge := eventType == plugins.EventCheckSuite || eventType == plugins.EventCheckRun
-	if conclusion == "success" && canMerge && !noCI && cfg.IsAutoMerge() {
+	if conclusion == "success" && !noCI && cfg.IsAutoMerge() {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		// Build a state fingerprint from SHA + sorted label names so
 		// that any label change (hold, override, lgtm, approved) also
