@@ -131,6 +131,11 @@ type MergeConfig struct {
 	// Method is one of "merge", "squash", "rebase". Defaults to "merge".
 	Method string `json:"method,omitempty"`
 
+	// AutoMerge controls whether miniprow automatically merges PRs when
+	// all conditions are met. When false, the miniprow check run still
+	// reports readiness but merging is left to the user. Defaults to true.
+	AutoMerge *bool `json:"auto_merge,omitempty"`
+
 	// RequireCI blocks merge when no external check runs (other than
 	// miniprow itself) are found on the PR. This prevents auto-merging
 	// on repos that don't have CI configured. Defaults to true.
@@ -191,6 +196,14 @@ func (c *Config) AreAdminsApprovers() bool {
 	return *c.AdminsAreApprovers
 }
 
+// IsAutoMerge returns whether miniprow should automatically merge PRs.
+func (c *Config) IsAutoMerge() bool {
+	if c.Merge.AutoMerge == nil {
+		return true
+	}
+	return *c.Merge.AutoMerge
+}
+
 // IsRequireCI returns whether merging requires at least one external
 // CI check to be present.
 func (c *Config) IsRequireCI() bool {
@@ -224,6 +237,10 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Merge.Method == "" {
 		c.Merge.Method = MergeMethodMerge
+	}
+	if c.Merge.AutoMerge == nil {
+		t := true
+		c.Merge.AutoMerge = &t
 	}
 	if c.Merge.RequireCI == nil {
 		t := true

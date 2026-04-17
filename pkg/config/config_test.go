@@ -44,7 +44,7 @@ merge:
 		AdminsAreApprovers: &trueVal,
 		LGTM:               LGTMConfig{AllowAuthor: true},
 		Review:             ReviewConfig{ApproverLabels: []string{"lgtm", "approved"}, ReviewerLabels: []string{"lgtm"}},
-		Merge:              MergeConfig{Method: MergeMethodSquash, RequireCI: &trueVal},
+		Merge:              MergeConfig{Method: MergeMethodSquash, AutoMerge: &trueVal, RequireCI: &trueVal},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("\n got: %#v\nwant: %#v", got, want)
