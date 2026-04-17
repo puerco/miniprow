@@ -54,9 +54,26 @@ func (f *Fetcher) Invalidate(owner, repo string) {
 	delete(f.cache, owner+"/"+repo)
 }
 
+// InvalidateAll drops all cached configs. Used when the org-wide
+// .github repo changes, since any repo without its own config file
+// inherits from it.
+func (f *Fetcher) InvalidateAll() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.cache)
+}
+
+// OrgConfigRepo is the conventional repository where organizations
+// store shared configuration (e.g. github.com/org/.github).
+const OrgConfigRepo = ".github"
+
 // Config returns the parsed `.miniprow.yaml` for owner/repo, using a
-// cached value when available. Missing files yield Default(). The
-// returned Config is shared across callers; do not mutate it.
+// cached value when available. The lookup order is:
+//  1. owner/repo/.miniprow.yaml (repo-level config)
+//  2. owner/.github/.miniprow.yaml (org-wide fallback)
+//  3. Default() (built-in defaults)
+//
+// The returned Config is shared across callers; do not mutate it.
 func (f *Fetcher) Config(ctx context.Context, installID int64, owner, repo string) (*Config, error) {
 	key := owner + "/" + repo
 
@@ -72,9 +89,18 @@ func (f *Fetcher) Config(ctx context.Context, installID int64, owner, repo strin
 		return nil, fmt.Errorf("creating installation client: %w", err)
 	}
 
+	// Try the repo itself first.
 	data, err := getFile(ctx, client, owner, repo, ConfigFile)
 	if err != nil {
 		return nil, err
+	}
+
+	// Fall back to the org-wide .github repo if the repo has no config.
+	if data == nil && repo != OrgConfigRepo {
+		data, err = getFile(ctx, client, owner, OrgConfigRepo, ConfigFile)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	cfg, err := Parse(data)

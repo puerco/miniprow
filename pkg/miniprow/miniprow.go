@@ -295,11 +295,15 @@ func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []
 	}
 
 	// Push events on the repo's main branch bust the caches before
-	// plugins see the event.
+	// plugins see the event. A push to the .github repo invalidates
+	// all cached configs since it serves as the org-wide fallback.
 	if pev.Type == plugins.EventPush && isMainBranchPush(pev.Push) {
 		a.cfgs.Invalidate(owner, repo)
 		a.owners.Invalidate(owner, repo)
 		a.registry.InvalidateLabels(owner, repo)
+		if repo == config.OrgConfigRepo {
+			a.cfgs.InvalidateAll()
+		}
 		log.InfoContext(ctx, "invalidated caches on push to main", "repo", owner+"/"+repo)
 	}
 
