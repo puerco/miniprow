@@ -83,10 +83,19 @@ func (a *App) RegisterPlugin(p plugins.Plugin) error {
 	return a.registry.Register(p)
 }
 
-// baseLogger returns a process-wide logger. Uses JSON on stdout so
-// that Cloud Run's log agent picks up structured entries reliably.
+// baseLogger returns a process-wide logger. Uses JSON on stdout with
+// the "severity" key so that Cloud Run's log agent maps log levels
+// correctly (DEBUG, INFO, WARNING, ERROR).
 func baseLogger() *slog.Logger {
-	return slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.LevelKey {
+				a.Key = "severity"
+			}
+			return a
+		},
+	}))
 }
 
 // Start kickstarts the server to start serving requests
