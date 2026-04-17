@@ -26,7 +26,7 @@ const (
 )
 
 // Default plugin set applied when the config does not list plugins.
-var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status"}
+var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review"}
 
 // Default required labels applied when the config does not list any.
 var defaultRequiredLabels = []string{"lgtm", "approved"}
@@ -37,6 +37,7 @@ type Config struct {
 	RequiredLabels []string    `json:"required_labels,omitempty"`
 	LGTM    LGTMConfig    `json:"lgtm,omitzero"`
 	Approve ApproveConfig `json:"approve,omitzero"`
+	Review  ReviewConfig  `json:"review,omitzero"`
 	Merge   MergeConfig   `json:"merge,omitzero"`
 }
 
@@ -57,6 +58,18 @@ type ApproveConfig struct {
 	// a PR is opened (or updated) by a user who is listed as an approver
 	// in OWNERS for all changed files. Defaults to false.
 	AutoApproveOwners bool `json:"auto_approve_owners,omitempty"`
+}
+
+// ReviewConfig configures the review plugin that maps GitHub UI
+// approvals to miniprow labels based on OWNERS roles.
+type ReviewConfig struct {
+	// ApproverLabels are applied when a GitHub UI approval comes from
+	// an OWNERS-listed approver. Defaults to ["lgtm", "approved"].
+	ApproverLabels []string `json:"approver_labels,omitempty"`
+
+	// ReviewerLabels are applied when a GitHub UI approval comes from
+	// an OWNERS-listed reviewer (but not approver). Defaults to ["lgtm"].
+	ReviewerLabels []string `json:"reviewer_labels,omitempty"`
 }
 
 // MergeConfig configures the merge plugin.
@@ -121,6 +134,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RequiredLabels == nil {
 		c.RequiredLabels = append([]string(nil), defaultRequiredLabels...)
+	}
+	if c.Review.ApproverLabels == nil {
+		c.Review.ApproverLabels = []string{"lgtm", "approved"}
+	}
+	if c.Review.ReviewerLabels == nil {
+		c.Review.ReviewerLabels = []string{"lgtm"}
 	}
 	if c.Merge.Method == "" {
 		c.Merge.Method = MergeMethodMerge

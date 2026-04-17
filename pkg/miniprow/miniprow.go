@@ -32,6 +32,7 @@ import (
 	"github.com/carabiner-dev/miniprow/plugins/approve"
 	"github.com/carabiner-dev/miniprow/plugins/lgtm"
 	"github.com/carabiner-dev/miniprow/plugins/mergestatus"
+	"github.com/carabiner-dev/miniprow/plugins/review"
 	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
 )
 
@@ -71,6 +72,7 @@ func New() (*App, error) {
 		approve.New(a, a.owners),
 		stalelgtm.New(a),
 		mergestatus.New(a),
+		review.New(a, a.owners),
 	} {
 		if err := a.registry.Register(p); err != nil {
 			return nil, fmt.Errorf("registering plugin %q: %w", p.Name(), err)
@@ -251,6 +253,9 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		a.handlePullRequestEvent(body, w, r)
 	case "issue_comment":
 		a.handleCommentEvent(body, w, r)
+	case "pull_request_review":
+		a.dispatch(r.Context(), plugins.EventPullRequestReview, body)
+		w.WriteHeader(http.StatusOK)
 	case "check_suite":
 		a.handleCheckSuiteEvent(body, w, r)
 	case "check_run":
@@ -326,6 +331,9 @@ func eventRepo(ev *plugins.Event) (owner, repo string, ok bool) {
 	case plugins.EventPullRequest:
 		r := ev.PullRequest.GetRepo()
 		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
+	case plugins.EventPullRequestReview:
+		r := ev.PullRequestReview.GetRepo()
+		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
 	case plugins.EventIssueComment:
 		r := ev.IssueComment.GetRepo()
 		return r.GetOwner().GetLogin(), r.GetName(), r.GetName() != ""
@@ -360,6 +368,7 @@ func isMainBranchPush(p *github.PushEvent) bool {
 type Event struct {
 	Type plugins.EventType
 	pr   *github.PullRequestEvent
+	prr  *github.PullRequestReviewEvent
 	ic   *github.IssueCommentEvent
 	cs   *github.CheckSuiteEvent
 	cr   *github.CheckRunEvent
@@ -375,6 +384,12 @@ func (e *Event) decode(body []byte) error {
 			return err
 		}
 		e.inst = e.pr.GetInstallation().GetID()
+	case plugins.EventPullRequestReview:
+		e.prr = &github.PullRequestReviewEvent{}
+		if err := json.Unmarshal(body, e.prr); err != nil {
+			return err
+		}
+		e.inst = e.prr.GetInstallation().GetID()
 	case plugins.EventIssueComment:
 		e.ic = &github.IssueCommentEvent{}
 		if err := json.Unmarshal(body, e.ic); err != nil {
@@ -407,13 +422,14 @@ func (e *Event) decode(body []byte) error {
 
 func (e *Event) toPluginEvent() *plugins.Event {
 	return &plugins.Event{
-		Type:         e.Type,
-		Installation: e.inst,
-		PullRequest:  e.pr,
-		IssueComment: e.ic,
-		CheckSuite:   e.cs,
-		CheckRun:     e.cr,
-		Push:         e.push,
+		Type:              e.Type,
+		Installation:      e.inst,
+		PullRequest:       e.pr,
+		PullRequestReview: e.prr,
+		IssueComment:      e.ic,
+		CheckSuite:        e.cs,
+		CheckRun:          e.cr,
+		Push:              e.push,
 	}
 }
 

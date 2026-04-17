@@ -31,11 +31,12 @@ type EventType string
 
 // Event type constants match the X-Github-Event header values.
 const (
-	EventPullRequest  EventType = "pull_request"
-	EventIssueComment EventType = "issue_comment"
-	EventCheckSuite   EventType = "check_suite"
-	EventCheckRun     EventType = "check_run"
-	EventPush         EventType = "push"
+	EventPullRequest       EventType = "pull_request"
+	EventPullRequestReview EventType = "pull_request_review"
+	EventIssueComment      EventType = "issue_comment"
+	EventCheckSuite        EventType = "check_suite"
+	EventCheckRun          EventType = "check_run"
+	EventPush              EventType = "push"
 )
 
 // Event is a decoded webhook event handed to plugins. Exactly one of
@@ -44,11 +45,12 @@ type Event struct {
 	Type         EventType
 	Installation int64
 
-	PullRequest  *github.PullRequestEvent
-	IssueComment *github.IssueCommentEvent
-	CheckSuite   *github.CheckSuiteEvent
-	CheckRun     *github.CheckRunEvent
-	Push         *github.PushEvent
+	PullRequest       *github.PullRequestEvent
+	PullRequestReview *github.PullRequestReviewEvent
+	IssueComment      *github.IssueCommentEvent
+	CheckSuite        *github.CheckSuiteEvent
+	CheckRun          *github.CheckRunEvent
+	Push              *github.PushEvent
 }
 
 // Label describes a GitHub label a plugin requires to function.
@@ -63,6 +65,12 @@ type Label struct {
 // exist on a repo before dispatching events.
 type LabelProvider interface {
 	Labels() []Label
+}
+
+// HelpProvider is an optional interface plugins can implement to
+// supply help text for the /help command.
+type HelpProvider interface {
+	Help() string
 }
 
 // Plugin is the interface every miniprow plugin implements.

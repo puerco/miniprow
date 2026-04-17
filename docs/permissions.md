@@ -22,6 +22,7 @@ The app must be subscribed to the following webhook events:
 | `pull_request` | Triggers merge checks on open/synchronize/reopen/labeled/unlabeled; stale-lgtm plugin removes the `lgtm` label on new commits; merge-status plugin updates the check run |
 | `issue_comment` | Dispatches `/lgtm` and `/approve` slash commands from PR comments |
 | `check_suite` | Triggers merge evaluation when a check suite completes |
+| `pull_request_review` | Maps GitHub UI approvals to miniprow labels based on OWNERS roles |
 | `check_run` | Triggers merge evaluation when individual check runs complete |
 | `push` | Invalidates the OWNERS and .miniprow.yaml caches when changes land on the main branch |
 

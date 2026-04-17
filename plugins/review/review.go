@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+// Package review maps GitHub UI pull request approvals to miniprow
+// labels based on the reviewer's OWNERS role. When someone clicks
+// "Approve" in the GitHub review UI:
+//
+//   - If the reviewer is an OWNERS approver for all changed files →
+//     apply the approver label set (default: lgtm + approved).
+//   - If the reviewer is an OWNERS reviewer for any changed file →
+//     apply the reviewer label set (default: lgtm).
+//   - Otherwise the approval is ignored (no labels added).
+//
+// Both label sets are configurable via `.miniprow.yaml`.
+package review
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/chainguard-dev/clog"
+	"github.com/google/go-github/v84/github"
+
+	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/owners"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
+)
+
+// Name is the plugin's registry identifier.
+const Name = "review"
+
+// TreeProvider yields an OWNERS Tree for a repository.
+type TreeProvider interface {
+	Tree(ctx context.Context, installID int64, owner, repo string) (*owners.Tree, error)
+}
+
+// Plugin implements plugins.Plugin.
+type Plugin struct {
+	factory plugins.ClientFactory
+	trees   TreeProvider
+}
+
+// New returns a review plugin.
+func New(factory plugins.ClientFactory, trees TreeProvider) *Plugin {
+	return &Plugin{factory: factory, trees: trees}
+}
+
+// Name implements plugins.Plugin.
+func (*Plugin) Name() string { return Name }
+
+// Handles implements plugins.Plugin.
+func (*Plugin) Handles(t plugins.EventType) bool {
+	return t == plugins.EventPullRequestReview
+}
+
+// Handle implements plugins.Plugin.
+func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	prr := ev.PullRequestReview
+	if prr == nil {
+		return errors.New("pull request review payload missing")
+	}
+
+	// Only act on submitted approvals.
+	if prr.GetAction() != "submitted" {
+		return nil
+	}
+	if !strings.EqualFold(prr.GetReview().GetState(), "approved") {
+		return nil
+	}
+
+	reviewer := prr.GetReview().GetUser().GetLogin()
+	owner := prr.GetRepo().GetOwner().GetLogin()
+	repo := prr.GetRepo().GetName()
+	number := prr.GetPullRequest().GetNumber()
+
+	log := clog.FromContext(ctx).With(
+		"repo", owner+"/"+repo,
+		"pr", number,
+		"reviewer", reviewer,
+	)
+	ctx = clog.WithLogger(ctx, log)
+
+	client, err := p.factory.InstallationClient(ctx, ev.Installation)
+	if err != nil {
+		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	// Determine the reviewer's OWNERS role across the changed files.
+	tree, err := p.trees.Tree(ctx, ev.Installation, owner, repo)
+	if err != nil {
+		return fmt.Errorf("loading OWNERS tree: %w", err)
+	}
+
+	paths, err := listChangedFiles(ctx, client, owner, repo, number)
+	if err != nil {
+		return fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(paths) == 0 {
+		log.InfoContext(ctx, "no changed files found, skipping")
+		return nil
+	}
+
+	role := highestRole(tree, reviewer, paths)
+
+	var labels []string
+	switch role {
+	case owners.RoleApprover:
+		labels = cfg.Review.ApproverLabels
+		log.InfoContext(ctx, "GitHub approval from OWNERS approver", "labels", labels)
+	case owners.RoleReviewer:
+		labels = cfg.Review.ReviewerLabels
+		log.InfoContext(ctx, "GitHub approval from OWNERS reviewer", "labels", labels)
+	default:
+		log.InfoContext(ctx, "GitHub approval from non-OWNERS user, ignoring")
+		return nil
+	}
+
+	for _, label := range labels {
+		if err := addLabel(ctx, client, owner, repo, number, label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// highestRole returns the strongest OWNERS role the user has across
+// any of the changed paths. RoleApprover > RoleReviewer > RoleNone.
+// For approver status we require the user to be an approver of ALL
+// paths (matching /approve semantics); for reviewer status any single
+// path suffices.
+func highestRole(tree *owners.Tree, user string, paths []string) owners.Role {
+	// Check approver: must cover all paths.
+	allApprover := true
+	anyReviewer := false
+	for _, path := range paths {
+		r := tree.RoleFor(user, path)
+		if r != owners.RoleApprover {
+			allApprover = false
+		}
+		if r != owners.RoleNone {
+			anyReviewer = true
+		}
+	}
+	if allApprover {
+		return owners.RoleApprover
+	}
+	if anyReviewer {
+		return owners.RoleReviewer
+	}
+	return owners.RoleNone
+}
+
+func listChangedFiles(ctx context.Context, client *github.Client, owner, repo string, number int) ([]string, error) {
+	var out []string
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		files, resp, err := client.PullRequests.ListFiles(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if name := f.GetFilename(); name != "" {
+				out = append(out, name)
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func addLabel(ctx context.Context, client *github.Client, owner, repo string, number int, label string) error {
+	_, resp, err := client.Issues.AddLabelsToIssue(ctx, owner, repo, number, []string{label})
+	if err != nil {
+		return fmt.Errorf("adding %q label: %w", label, err)
+	}
+	if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("adding %q label: unexpected status %d", label, resp.StatusCode)
+	}
+	return nil
+}

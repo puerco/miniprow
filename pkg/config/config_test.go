@@ -41,6 +41,7 @@ merge:
 		Plugins:        []string{"lgtm"},
 		RequiredLabels: []string{"lgtm"},
 		LGTM:           LGTMConfig{AllowAuthor: true},
+		Review:         ReviewConfig{ApproverLabels: []string{"lgtm", "approved"}, ReviewerLabels: []string{"lgtm"}},
 		Merge:          MergeConfig{Method: MergeMethodSquash},
 	}
 	if !reflect.DeepEqual(got, want) {
