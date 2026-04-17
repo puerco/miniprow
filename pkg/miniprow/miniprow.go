@@ -101,7 +101,22 @@ func (a *App) Start() error {
 	router.Get("/healthz", a.healthHandler)
 
 	ctx := clog.WithLogger(context.Background(), clog.New(baseLogger().Handler()))
-	clog.FromContext(ctx).InfoContext(ctx, "starting GitHub App", "port", a.config.Port)
+	log := clog.FromContext(ctx)
+	log.InfoContext(ctx, "starting GitHub App", "port", a.config.Port)
+
+	// Validate the private key at startup so misconfigurations are
+	// visible immediately rather than on the first webhook.
+	if _, err := jwt.ParseRSAPrivateKeyFromPEM(a.config.PrivateKey); err != nil {
+		keyLen := len(a.config.PrivateKey)
+		preview := string(a.config.PrivateKey[:min(keyLen, 30)])
+		log.ErrorContext(ctx, "private key is not valid PEM",
+			"err", err,
+			"key_length", keyLen,
+			"starts_with", preview,
+		)
+	} else {
+		log.InfoContext(ctx, "private key parsed successfully", "key_length", len(a.config.PrivateKey))
+	}
 
 	// Launch the server
 	server := &http.Server{
