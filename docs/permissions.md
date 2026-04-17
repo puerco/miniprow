@@ -7,7 +7,7 @@ the miniprow GitHub App.
 
 | Permission | Access | Used by |
 |---|---|---|
-| **Contents** | Read | `Repositories.GetContents` — fetching OWNERS, OWNERS_ALIASES, and .miniprow.yaml from the main branch |
+| **Contents** | Read & Write | `Repositories.GetContents` — fetching OWNERS, OWNERS_ALIASES, and .miniprow.yaml from the main branch; `PullRequests.Merge` — merging PRs requires write access to create the merge commit |
 | **Pull requests** | Write | `PullRequests.Get`, `PullRequests.ListFiles`, `PullRequests.Merge` |
 | **Checks** | Read & Write | `Checks.ListCheckRunsForRef` — verifying all checks pass before merge; `Checks.CreateCheckRun` — posting the `miniprow` merge-readiness check on PRs |
 | **Issues** | Write | `Issues.AddLabelsToIssue`, `Issues.RemoveLabelForIssue`, `Issues.ListLabelsByIssue`, `Issues.CreateComment` (labels and comments use the Issues API even for PRs) |

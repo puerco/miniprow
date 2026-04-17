@@ -70,6 +70,15 @@ func WithRequiredLabels(labels []string) OpFn {
 	}
 }
 
+// WithRequireCI configures whether at least one external CI check
+// must exist on the PR before merging.
+func WithRequireCI(require bool) OpFn {
+	return func(m *Manager) error {
+		m.Options.RequireCI = require
+		return nil
+	}
+}
+
 // WithClient configures the GitHub API client that the
 // manager will use to do requests.
 func WithClient(client *github.Client) OpFn {
@@ -101,6 +110,8 @@ type Options struct {
 	// (lgtm + approved).
 	RequiredLabels []string
 
+	// RequireCI blocks merge when no external check runs are found.
+	RequireCI bool
 }
 
 // MergeIfReady merges a pull request if  it's ready to go
@@ -161,9 +172,15 @@ func (m *Manager) ReadyToMerge(ctx context.Context, pr *PullRequest) (bool, erro
 		return false, fmt.Errorf("ensuring pr data: %w", err)
 	}
 
-	pending, failed, err := m.ChecksStatus(ctx, pr)
+	pending, failed, hasExternal, err := m.ChecksStatus(ctx, pr)
 	if err != nil {
 		return false, fmt.Errorf("reading check status: %w", err)
+	}
+
+	// Block merge when no external CI checks exist and require_ci is on.
+	if m.Options.RequireCI && !hasExternal {
+		m.Log(ctx, "Not merging: %s/%s#%d has no external CI checks", pr.Owner, pr.Repo, pr.Number)
+		return false, nil
 	}
 
 	// Pending checks always block — even with an override.
@@ -205,21 +222,23 @@ func (m *Manager) ReadyToMerge(ctx context.Context, pr *PullRequest) (bool, erro
 }
 
 // ChecksStatus reports whether any check runs are still pending or have
-// failed. The miniprow check itself is excluded.
-func (m *Manager) ChecksStatus(ctx context.Context, pr *PullRequest) (pending bool, failed bool, err error) {
+// failed. The miniprow check itself is excluded. hasExternal reports
+// whether at least one non-miniprow check exists.
+func (m *Manager) ChecksStatus(ctx context.Context, pr *PullRequest) (pending, failed, hasExternal bool, err error) {
 	if pr.HeadCommitSHA == "" {
-		return false, false, errors.New("pr does not have its head commit sha")
+		return false, false, false, errors.New("pr does not have its head commit sha")
 	}
 
 	runData, _, err := m.client.Checks.ListCheckRunsForRef(ctx, pr.Owner, pr.Repo, pr.HeadCommitSHA, nil)
 	if err != nil {
-		return false, false, fmt.Errorf("listing check runs of PR %d", pr.Number)
+		return false, false, false, fmt.Errorf("listing check runs of PR %d", pr.Number)
 	}
 
 	for _, r := range runData.CheckRuns {
 		if r.GetName() == "miniprow" {
 			continue
 		}
+		hasExternal = true
 		if r.GetStatus() != "completed" {
 			pending = true
 			continue
@@ -228,7 +247,7 @@ func (m *Manager) ChecksStatus(ctx context.Context, pr *PullRequest) (pending bo
 			failed = true
 		}
 	}
-	return pending, failed, nil
+	return pending, failed, hasExternal, nil
 }
 
 // ConditionsPass returns true when all labels listed in

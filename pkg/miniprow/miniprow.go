@@ -474,6 +474,7 @@ func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *githu
 		pullrequest.WithClient(client),
 		pullrequest.WithMergeMethod(cfg.Merge.Method),
 		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
+		pullrequest.WithRequireCI(cfg.IsRequireCI()),
 	)
 	if err != nil {
 		return fmt.Errorf("building PR manager: %w", err)

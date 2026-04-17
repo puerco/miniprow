@@ -222,6 +222,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// when the override/checks label is present.
 	overridden := override.IsOverridden(labels)
 	cr := evaluateCheckRuns(ctx, client, pr.owner, pr.repo, sha)
+	noCI := cfg.IsRequireCI() && !cr.hasExternalChecks
 	if cr.pending != "" {
 		problems = append(problems, cr.pending)
 	}
@@ -255,7 +256,13 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		summary    string
 	)
 
-	if len(problems) == 0 {
+	if len(problems) == 0 && noCI {
+		conclusion = "success"
+		title = "Ready to merge (auto-merge disabled — no CI checks found)"
+		summary = "All required labels are present and audit is clean, but no external CI checks were found. " +
+			"miniprow will not auto-merge until at least one CI check is configured. " +
+			"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
+	} else if len(problems) == 0 {
 		conclusion = "success"
 		title = "Ready to merge"
 		summary = "All required labels are present, checks pass, and audit is clean."
@@ -292,7 +299,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// have settled, avoiding races where a label removal hasn't
 	// propagated yet (e.g. /override cancel + immediate evaluation).
 	canMerge := eventType == plugins.EventCheckSuite || eventType == plugins.EventCheckRun
-	if conclusion == "success" && canMerge {
+	if conclusion == "success" && canMerge && !noCI {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		// Build a state fingerprint from SHA + sorted label names so
 		// that any label change (hold, override, lgtm, approved) also
@@ -343,6 +350,7 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		pullrequest.WithClient(client),
 		pullrequest.WithMergeMethod(cfg.Merge.Method),
 		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
+		pullrequest.WithRequireCI(cfg.IsRequireCI()),
 	)
 	if err != nil {
 		return fmt.Errorf("creating manager: %w", err)
@@ -437,6 +445,9 @@ type checkResult struct {
 	pending string
 	// failed is non-empty when at least one completed check didn't succeed.
 	failed string
+	// hasExternalChecks is true when at least one check run other than
+	// miniprow exists on the commit.
+	hasExternalChecks bool
 }
 
 func evaluateCheckRuns(ctx context.Context, client *github.Client, owner, repo, sha string) checkResult {
@@ -449,6 +460,7 @@ func evaluateCheckRuns(ctx context.Context, client *github.Client, owner, repo, 
 		if r.GetName() == CheckName {
 			continue // skip our own check
 		}
+		result.hasExternalChecks = true
 		if r.GetStatus() != "completed" {
 			if result.pending == "" {
 				result.pending = fmt.Sprintf("Check %q has not completed yet", r.GetName())

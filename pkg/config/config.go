@@ -130,6 +130,11 @@ type OverrideConfig struct {
 type MergeConfig struct {
 	// Method is one of "merge", "squash", "rebase". Defaults to "merge".
 	Method string `json:"method,omitempty"`
+
+	// RequireCI blocks merge when no external check runs (other than
+	// miniprow itself) are found on the PR. This prevents auto-merging
+	// on repos that don't have CI configured. Defaults to true.
+	RequireCI *bool `json:"require_ci,omitempty"`
 }
 
 // Default returns the configuration used when no `.miniprow.yaml` is
@@ -186,6 +191,15 @@ func (c *Config) AreAdminsApprovers() bool {
 	return *c.AdminsAreApprovers
 }
 
+// IsRequireCI returns whether merging requires at least one external
+// CI check to be present.
+func (c *Config) IsRequireCI() bool {
+	if c.Merge.RequireCI == nil {
+		return true
+	}
+	return *c.Merge.RequireCI
+}
+
 // HasPlugin reports whether plugin p is enabled in the configuration.
 func (c *Config) HasPlugin(p string) bool {
 	return slices.Contains(c.Plugins, p)
@@ -210,5 +224,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Merge.Method == "" {
 		c.Merge.Method = MergeMethodMerge
+	}
+	if c.Merge.RequireCI == nil {
+		t := true
+		c.Merge.RequireCI = &t
 	}
 }
