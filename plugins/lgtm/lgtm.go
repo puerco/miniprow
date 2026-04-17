@@ -204,15 +204,25 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return fmt.Errorf("listing changed files: %w", err)
 	}
 
+	isOwner := false
 	for _, path := range paths {
 		if tree.RoleFor(author, path) != owners.RoleNone {
-			log.InfoContext(ctx, "auto-lgtm: author is an OWNERS reviewer/approver, applying label")
-			return addLabel(ctx, client, owner, repo, number, Label)
+			isOwner = true
+			break
 		}
 	}
+	if !isOwner {
+		log.InfoContext(ctx, "auto-lgtm: author is not in OWNERS for any changed file")
+		return nil
+	}
 
-	log.InfoContext(ctx, "auto-lgtm: author is not in OWNERS for any changed file")
-	return nil
+	if !inAllowList(cfg.LGTM.AutoLGTMAllowList, author) {
+		log.InfoContext(ctx, "auto-lgtm: author is in OWNERS but not in allow list")
+		return nil
+	}
+
+	log.InfoContext(ctx, "auto-lgtm: author is an OWNERS reviewer/approver, applying label")
+	return addLabel(ctx, client, owner, repo, number, Label)
 }
 
 // authorise returns (ok, reason, err). reason is used in the comment
@@ -322,4 +332,18 @@ func equalFoldNonEmpty(a, b string) bool {
 		return false
 	}
 	return strings.EqualFold(a, b)
+}
+
+// inAllowList returns true if the list is empty (everyone allowed) or
+// if user is in the list (case-insensitive).
+func inAllowList(list []string, user string) bool {
+	if len(list) == 0 {
+		return true
+	}
+	for _, u := range list {
+		if strings.EqualFold(u, user) {
+			return true
+		}
+	}
+	return false
 }

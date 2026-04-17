@@ -229,6 +229,11 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return nil
 	}
 
+	if !inAllowList(cfg.Approve.AutoApproveAllowList, author) {
+		log.InfoContext(ctx, "auto-approve: author is an approver but not in allow list")
+		return nil
+	}
+
 	log.InfoContext(ctx, "auto-approve: author is an approver, applying label")
 	return addLabel(ctx, client, owner, repo, number, Label)
 }
@@ -257,6 +262,20 @@ func listChangedFiles(ctx context.Context, client *github.Client, owner, repo st
 func containsFold(set []string, needle string) bool {
 	for _, s := range set {
 		if strings.EqualFold(s, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// inAllowList returns true if the list is empty (everyone allowed) or
+// if user is in the list (case-insensitive).
+func inAllowList(list []string, user string) bool {
+	if len(list) == 0 {
+		return true
+	}
+	for _, u := range list {
+		if strings.EqualFold(u, user) {
 			return true
 		}
 	}

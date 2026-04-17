@@ -50,6 +50,11 @@ type LGTMConfig struct {
 	// is opened (or updated) by a user listed as a reviewer or approver
 	// in OWNERS for any of the changed files. Defaults to false.
 	AutoLGTMOwners bool `json:"auto_lgtm_owners,omitempty"`
+
+	// AutoLGTMAllowList restricts auto-lgtm to the listed users (case-
+	// insensitive GitHub logins). When empty or nil, any OWNERS
+	// reviewer/approver is eligible for auto-lgtm.
+	AutoLGTMAllowList []string `json:"auto_lgtm_allow_list,omitempty"`
 }
 
 // ApproveConfig configures the approve plugin.
@@ -58,6 +63,11 @@ type ApproveConfig struct {
 	// a PR is opened (or updated) by a user who is listed as an approver
 	// in OWNERS for all changed files. Defaults to false.
 	AutoApproveOwners bool `json:"auto_approve_owners,omitempty"`
+
+	// AutoApproveAllowList restricts auto-approve to the listed users
+	// (case-insensitive GitHub logins). When empty or nil, any OWNERS
+	// approver is eligible for auto-approve.
+	AutoApproveAllowList []string `json:"auto_approve_allow_list,omitempty"`
 }
 
 // ReviewConfig configures the review plugin that maps GitHub UI
