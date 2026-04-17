@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -293,18 +294,28 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	canMerge := eventType == plugins.EventCheckSuite || eventType == plugins.EventCheckRun
 	if conclusion == "success" && canMerge {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
+		// Build a state fingerprint from SHA + sorted label names so
+		// that any label change (hold, override, lgtm, approved) also
+		// triggers a fresh merge attempt on the same commit.
+		var labelNames []string
+		for l := range labels {
+			labelNames = append(labelNames, l)
+		}
+		slices.Sort(labelNames)
+		stateKey := sha + "|" + strings.Join(labelNames, ",")
+
 		p.mergeMu.Lock()
-		failedSHA := p.mergeFailed[key]
+		failedState := p.mergeFailed[key]
 		p.mergeMu.Unlock()
 
-		if failedSHA == sha {
-			log.InfoContext(ctx, "skipping merge: already failed for this SHA", "sha", sha[:min(len(sha), 8)])
+		if failedState == stateKey {
+			log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
 		} else {
 			mergeErr := p.tryMerge(ctx, client, pr, cfg)
 			if mergeErr != nil {
 				log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
 				p.mergeMu.Lock()
-				p.mergeFailed[key] = sha
+				p.mergeFailed[key] = stateKey
 				p.mergeMu.Unlock()
 				p.postMergeFailure(ctx, client, pr, mergeErr)
 			} else {
