@@ -112,6 +112,8 @@ func (p *Plugin) generalHelp(cfg *config.Config) string {
 	b.WriteString("| `/lgtm cancel` | Remove the `lgtm` label |\n")
 	b.WriteString("| `/approve` | Add the `approved` label (requires OWNERS approver) |\n")
 	b.WriteString("| `/approve cancel` | Remove the `approved` label |\n")
+	b.WriteString("| `/hold` | Add the `do-not-merge/hold` label, blocking merge |\n")
+	b.WriteString("| `/hold cancel` | Remove the `do-not-merge/hold` label |\n")
 	b.WriteString("| `/help` | Show this help |\n")
 	b.WriteString("| `/help <plugin>` | Show help for a specific plugin |\n")
 	b.WriteString("| `/help repo-setup` | Check repository configuration |\n")

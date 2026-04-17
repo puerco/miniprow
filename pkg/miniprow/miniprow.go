@@ -31,6 +31,7 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 	"github.com/carabiner-dev/miniprow/plugins/approve"
 	"github.com/carabiner-dev/miniprow/plugins/help"
+	"github.com/carabiner-dev/miniprow/plugins/hold"
 	"github.com/carabiner-dev/miniprow/plugins/lgtm"
 	"github.com/carabiner-dev/miniprow/plugins/mergestatus"
 	"github.com/carabiner-dev/miniprow/plugins/review"
@@ -74,6 +75,7 @@ func New() (*App, error) {
 		stalelgtm.New(a),
 		mergestatus.New(a, a.registry),
 		review.New(a, a.owners),
+		hold.New(a, a.owners),
 		help.New(a, a.registry),
 	} {
 		if err := a.registry.Register(p); err != nil {
