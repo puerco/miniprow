@@ -126,15 +126,24 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	// Check if branch protection would block the merge even with an
 	// override. The REST merge API returns 403 when enforce_admins is
 	// true and any check (even non-required) is failing.
-	blocked, reason := overrideBlocked(ctx, client, owner, repo)
+	blocked, warning := overrideBlocked(ctx, client, owner, repo)
 	if blocked {
-		log.InfoContext(ctx, "rejecting /override: branch protection blocks it", "reason", reason)
+		log.InfoContext(ctx, "rejecting /override: branch protection blocks it", "reason", warning)
 		return postComment(ctx, client, owner, repo, number,
-			fmt.Sprintf("@%s: /override cannot be applied. %s\n\nTo use /override, disable `enforce_admins` in branch protection.", commenter, reason))
+			fmt.Sprintf("@%s: /override cannot be applied. %s\n\nTo use /override, disable `enforce_admins` in branch protection.", commenter, warning))
 	}
 
 	log.InfoContext(ctx, "applying override")
-	return addLabel(ctx, client, owner, repo, number, Label)
+	if err := addLabel(ctx, client, owner, repo, number, Label); err != nil {
+		return err
+	}
+
+	// Post a warning if we couldn't verify branch protection.
+	if warning != "" {
+		return postComment(ctx, client, owner, repo, number,
+			fmt.Sprintf("@%s: override applied. **Note:** %s", commenter, warning))
+	}
+	return nil
 }
 
 // overrideBlocked checks if branch protection on the default branch
@@ -143,12 +152,13 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 func overrideBlocked(ctx context.Context, client *github.Client, owner, repo string) (blocked bool, reason string) {
 	prot, resp, err := client.Repositories.GetBranchProtection(ctx, owner, repo, "main")
 	if err != nil {
-		if resp != nil && (resp.StatusCode == 404 || resp.StatusCode == 403) {
-			// No branch protection or can't read it — assume not blocked.
+		if resp != nil && resp.StatusCode == 404 {
+			// No branch protection — override will work.
 			return false, ""
 		}
-		// Can't determine — allow the override optimistically.
-		return false, ""
+		// 403 or other error — we can't read branch protection.
+		// Allow the override but warn that it may not work.
+		return false, "warning: cannot verify branch protection settings (the app lacks admin permission). If `enforce_admins` is enabled and a non-required check is failing, the merge will still be rejected by GitHub."
 	}
 	if prot.GetEnforceAdmins().Enabled {
 		return true, "Branch protection has `enforce_admins` enabled. The REST merge API will reject the merge if any check (even non-required) is failing."
