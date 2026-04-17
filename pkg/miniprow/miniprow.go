@@ -113,8 +113,8 @@ func (a *App) Start() error {
 	log := clog.FromContext(ctx)
 	log.InfoContext(ctx, "starting GitHub App", "port", a.config.Port)
 
-	// Validate the private key at startup so misconfigurations are
-	// visible immediately rather than on the first webhook.
+	// Validate the private key and generate a test JWT at startup so
+	// misconfigurations are visible immediately.
 	if _, err := jwt.ParseRSAPrivateKeyFromPEM(a.config.PrivateKey); err != nil {
 		keyLen := len(a.config.PrivateKey)
 		preview := string(a.config.PrivateKey[:min(keyLen, 30)])
@@ -125,6 +125,17 @@ func (a *App) Start() error {
 		)
 	} else {
 		log.InfoContext(ctx, "private key parsed successfully", "key_length", len(a.config.PrivateKey))
+		// Try generating a JWT to verify the full flow works.
+		testJWT, err := a.generateJWT()
+		if err != nil {
+			log.ErrorContext(ctx, "test JWT generation failed", "err", err)
+		} else {
+			log.InfoContext(ctx, "test JWT generated successfully",
+				"app_id", a.config.AppID,
+				"jwt_length", len(testJWT),
+				"jwt_prefix", testJWT[:min(len(testJWT), 50)],
+			)
+		}
 	}
 
 	// Launch the server
