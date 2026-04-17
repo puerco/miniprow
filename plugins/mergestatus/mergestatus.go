@@ -254,24 +254,28 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 
 	// Build the check run output.
 	var (
-		conclusion string
+		status     string // "completed" or "in_progress"
+		conclusion string // only set when status is "completed"
 		title      string
 		summary    string
 	)
 	allProblems := append(pending, errors...)
 
 	if len(allProblems) == 0 && noCI {
+		status = "completed"
 		conclusion = "success"
 		title = "Ready to merge (auto-merge disabled — no CI checks found)"
 		summary = "All required labels are present and audit is clean, but no external CI checks were found. " +
 			"miniprow will not auto-merge until at least one CI check is configured. " +
 			"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
 	} else if len(allProblems) == 0 {
+		status = "completed"
 		conclusion = "success"
 		title = "Ready to merge"
 		summary = "All required labels are present, checks pass, and audit is clean."
 	} else if len(errors) > 0 {
-		// Actual failures — red.
+		// Actual failures — red (completed + failure).
+		status = "completed"
 		conclusion = "failure"
 		title = fmt.Sprintf("Not ready to merge — %s", allProblems[0])
 		if len(allProblems) > 1 {
@@ -279,8 +283,9 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		}
 		summary = strings.Join(allProblems, "\n")
 	} else {
-		// Only pending conditions — yellow (neutral).
-		conclusion = "neutral"
+		// Only pending conditions — in_progress blocks merge in branch
+		// protection (unlike neutral which allows it).
+		status = "in_progress"
 		title = fmt.Sprintf("Waiting — %s", pending[0])
 		if len(pending) > 1 {
 			title = fmt.Sprintf("Waiting — %s (+%d more)", pending[0], len(pending)-1)
@@ -288,21 +293,21 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		summary = strings.Join(pending, "\n")
 	}
 
-	log.InfoContext(ctx, "setting merge status", "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])
+	log.InfoContext(ctx, "setting merge status", "status", status, "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])
 
-	// Create (or update) the check run. CreateCheckRun is idempotent
-	// when external_id is set — but it's simpler to always create a
-	// new one; GitHub replaces the previous one for the same name+SHA.
-	_, _, err = client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, github.CreateCheckRunOptions{
-		Name:       CheckName,
-		HeadSHA:    sha,
-		Status:     github.Ptr("completed"),
-		Conclusion: github.Ptr(conclusion),
+	opts := github.CreateCheckRunOptions{
+		Name:    CheckName,
+		HeadSHA: sha,
+		Status:  github.Ptr(status),
 		Output: &github.CheckRunOutput{
 			Title:   github.Ptr(title),
 			Summary: github.Ptr(summary),
 		},
-	})
+	}
+	if status == "completed" {
+		opts.Conclusion = github.Ptr(conclusion)
+	}
+	_, _, err = client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, opts)
 	if err != nil {
 		return fmt.Errorf("creating check run: %w", err)
 	}
