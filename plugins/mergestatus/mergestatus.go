@@ -208,26 +208,29 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		return fmt.Errorf("listing labels: %w", err)
 	}
 
-	var problems []string
+	// pending tracks conditions that aren't met yet but aren't errors
+	// (missing labels, pending checks). These produce a "neutral" (yellow)
+	// check run — the PR is waiting, not broken.
+	// errors track actual failures (failed checks, forbidden labels).
+	var pending []string
+	var errors []string
 
 	// 1. Required labels from config.
 	for _, required := range cfg.RequiredLabels {
 		if _, ok := labels[strings.ToLower(required)]; !ok {
-			problems = append(problems, fmt.Sprintf("Missing required label: `%s`", required))
+			pending = append(pending, fmt.Sprintf("Missing required label: `%s`", required))
 		}
 	}
 
 	// 2. Check whether other check runs pass (excluding our own).
-	// Pending checks always block. Failed checks can be overridden
-	// when the override/checks label is present.
 	overridden := override.IsOverridden(labels)
 	cr := evaluateCheckRuns(ctx, client, pr.owner, pr.repo, sha)
 	noCI := cfg.IsRequireCI() && !cr.hasExternalChecks
 	if cr.pending != "" {
-		problems = append(problems, cr.pending)
+		pending = append(pending, cr.pending)
 	}
 	if cr.failed != "" && !overridden {
-		problems = append(problems, cr.failed)
+		errors = append(errors, cr.failed)
 	} else if cr.failed != "" && overridden {
 		log.InfoContext(ctx, "checks failing but override is active, skipping failures")
 	}
@@ -243,10 +246,10 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	assertions := p.registry.CollectAudit(ctx, client, auditInfo, cfg)
 	missingReq, presentForbid := plugins.EvaluateAudit(assertions, labels)
 	for _, a := range missingReq {
-		problems = append(problems, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
+		pending = append(pending, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
 	}
 	for _, a := range presentForbid {
-		problems = append(problems, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
+		errors = append(errors, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
 	}
 
 	// Build the check run output.
@@ -255,24 +258,34 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		title      string
 		summary    string
 	)
+	allProblems := append(pending, errors...)
 
-	if len(problems) == 0 && noCI {
+	if len(allProblems) == 0 && noCI {
 		conclusion = "success"
 		title = "Ready to merge (auto-merge disabled — no CI checks found)"
 		summary = "All required labels are present and audit is clean, but no external CI checks were found. " +
 			"miniprow will not auto-merge until at least one CI check is configured. " +
 			"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
-	} else if len(problems) == 0 {
+	} else if len(allProblems) == 0 {
 		conclusion = "success"
 		title = "Ready to merge"
 		summary = "All required labels are present, checks pass, and audit is clean."
-	} else {
+	} else if len(errors) > 0 {
+		// Actual failures — red.
 		conclusion = "failure"
-		title = fmt.Sprintf("Not ready to merge — %s", problems[0])
-		if len(problems) > 1 {
-			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", problems[0], len(problems)-1)
+		title = fmt.Sprintf("Not ready to merge — %s", allProblems[0])
+		if len(allProblems) > 1 {
+			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", allProblems[0], len(allProblems)-1)
 		}
-		summary = strings.Join(problems, "\n")
+		summary = strings.Join(allProblems, "\n")
+	} else {
+		// Only pending conditions — yellow (neutral).
+		conclusion = "neutral"
+		title = fmt.Sprintf("Waiting — %s", pending[0])
+		if len(pending) > 1 {
+			title = fmt.Sprintf("Waiting — %s (+%d more)", pending[0], len(pending)-1)
+		}
+		summary = strings.Join(pending, "\n")
 	}
 
 	log.InfoContext(ctx, "setting merge status", "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])
