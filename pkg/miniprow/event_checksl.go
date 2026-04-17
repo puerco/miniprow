@@ -79,17 +79,12 @@ func (a *App) handleCheckRunEvent(body []byte, w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusOK)
 }
 
-// Check suite event handlers - implement your logic here
+// Check suite event handlers
 func (a *App) handleCheckSuiteCompleted(ctx context.Context, payload *github.CheckSuiteEvent) {
 	a.Log(ctx, "Handle check suite completed - suite_id=%d, conclusion=%s, repo=%s",
 		payload.GetCheckSuite().GetID(), payload.GetCheckSuite().GetConclusion(), payload.GetRepo().GetFullName())
-
-	for _, pr := range payload.GetCheckSuite().PullRequests {
-		a.Log(ctx, "checking PR %s/%s#%d", pr.GetHead().GetRepo().GetOwner(), pr.GetHead().GetRepo().GetName(), pr.GetNumber())
-		if err := a.CheckPullRequest(ctx, payload.GetInstallation().GetID(), payload.GetRepo(), pr); err != nil {
-			a.Log(ctx, "Error: %v", err)
-		}
-	}
+	// Merge is now handled by the merge-status plugin to avoid duplicate
+	// attempts and infinite loops. This handler only logs.
 }
 
 func (a *App) handleCheckSuiteRequested(ctx context.Context, payload *github.CheckSuiteEvent) {
