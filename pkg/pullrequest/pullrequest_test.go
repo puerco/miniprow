@@ -61,11 +61,6 @@ func (g *ghServer) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewEncoder(w).Encode(&github.PullRequestMergeResult{}); err != nil {
 			g.t.Fatalf("encode: %v", err)
 		}
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql"):
-		g.merged = true
-		resp := `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_test"}}}}`
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(resp)) //nolint:errcheck
 	default:
 		g.t.Logf("unexpected: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
@@ -87,7 +82,6 @@ func newPR() *PullRequest {
 	return &PullRequest{
 		Number: 1, Owner: "owner", Repo: "repo",
 		Author: "alice", HeadCommitSHA: "deadbeef",
-		NodeID: "PR_test123",
 	}
 }
 

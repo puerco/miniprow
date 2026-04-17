@@ -305,7 +305,6 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		Owner:         pr.owner,
 		Repo:          pr.repo,
 		HeadCommitSHA: fullPR.GetHead().GetSHA(),
-		NodeID:        fullPR.GetNodeID(),
 	}
 
 	log.InfoContext(ctx, "attempting merge", "pr", pr.number)

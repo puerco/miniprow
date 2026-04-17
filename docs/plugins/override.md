@@ -27,6 +27,12 @@ When the `override/checks` label is present on a PR:
 - All other conditions (required labels, audit) still apply — the
   override only affects check runs.
 
+**Important:** GitHub's merge API rejects merges when `enforce_admins`
+is enabled in branch protection and any check (even non-required) is
+failing. In this case, `/override` will be rejected with a message
+explaining the limitation. To use `/override`, disable `enforce_admins`
+in branch protection.
+
 ## Label
 
 The plugin auto-creates the `override/checks` label with color `f9d0c4`

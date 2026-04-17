@@ -485,6 +485,5 @@ func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *githu
 		Owner:         repo.GetOwner().GetLogin(),
 		Repo:          repo.GetName(),
 		HeadCommitSHA: pr.GetHead().GetSHA(),
-		NodeID:        pr.GetNodeID(),
 	})
 }

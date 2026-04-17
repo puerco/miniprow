@@ -123,8 +123,37 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		return removeLabel(ctx, client, owner, repo, number, Label)
 	}
 
+	// Check if branch protection would block the merge even with an
+	// override. The REST merge API returns 403 when enforce_admins is
+	// true and any check (even non-required) is failing.
+	blocked, reason := overrideBlocked(ctx, client, owner, repo)
+	if blocked {
+		log.InfoContext(ctx, "rejecting /override: branch protection blocks it", "reason", reason)
+		return postComment(ctx, client, owner, repo, number,
+			fmt.Sprintf("@%s: /override cannot be applied. %s\n\nTo use /override, disable `enforce_admins` in branch protection.", commenter, reason))
+	}
+
 	log.InfoContext(ctx, "applying override")
 	return addLabel(ctx, client, owner, repo, number, Label)
+}
+
+// overrideBlocked checks if branch protection on the default branch
+// has enforce_admins enabled, which would cause the REST merge API to
+// reject merges when any check (even non-required) is failing.
+func overrideBlocked(ctx context.Context, client *github.Client, owner, repo string) (blocked bool, reason string) {
+	prot, resp, err := client.Repositories.GetBranchProtection(ctx, owner, repo, "main")
+	if err != nil {
+		if resp != nil && (resp.StatusCode == 404 || resp.StatusCode == 403) {
+			// No branch protection or can't read it — assume not blocked.
+			return false, ""
+		}
+		// Can't determine — allow the override optimistically.
+		return false, ""
+	}
+	if prot.GetEnforceAdmins().Enabled {
+		return true, "Branch protection has `enforce_admins` enabled. The REST merge API will reject the merge if any check (even non-required) is failing."
+	}
+	return false, ""
 }
 
 // IsOverridden reports whether the override/checks label is present

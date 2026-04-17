@@ -6,12 +6,9 @@
 package pullrequest
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -34,7 +31,6 @@ type PullRequest struct {
 	Owner         string
 	Repo          string
 	HeadCommitSHA string
-	NodeID        string // GraphQL node ID, needed for merge queue
 }
 
 // NewManager returns a new pull request manager
@@ -104,6 +100,7 @@ type Options struct {
 	// ConditionsPass to succeed. Defaults cover Prow-like behaviour
 	// (lgtm + approved).
 	RequiredLabels []string
+
 }
 
 // MergeIfReady merges a pull request if  it's ready to go
@@ -120,93 +117,8 @@ func (m *Manager) MergeIfReady(ctx context.Context, pr *PullRequest) error {
 	return m.Merge(ctx, pr)
 }
 
-// Merge enqueues a pull request into the GitHub merge queue. The merge
-// queue respects only the required status checks configured in branch
-// protection, which avoids the 403 "Resource not accessible" error that
-// the REST merge API returns when non-required checks fail.
-//
-// If the merge queue is not enabled on the repository, it falls back to
-// the REST merge API.
+// Merge calls the GitHub REST API to merge a pull request.
 func (m *Manager) Merge(ctx context.Context, pr *PullRequest) error {
-	if pr.NodeID == "" {
-		return errors.New("PR node ID is required for merge queue")
-	}
-
-	err := m.enqueuePR(ctx, pr)
-	if err != nil {
-		// Fall back to REST merge if the merge queue is not enabled or
-		// the GraphQL call fails for another reason.
-		m.Log(ctx, "merge queue enqueue failed (%v), falling back to REST merge", err)
-		return m.restMerge(ctx, pr)
-	}
-	return nil
-}
-
-// enqueuePR uses the GraphQL API to add the PR to the merge queue.
-func (m *Manager) enqueuePR(ctx context.Context, pr *PullRequest) error {
-	mutation := `mutation($prID: ID!) {
-		enqueuePullRequest(input: {pullRequestId: $prID}) {
-			mergeQueueEntry {
-				id
-			}
-		}
-	}`
-
-	var result struct {
-		Data struct {
-			EnqueuePullRequest struct {
-				MergeQueueEntry struct {
-					ID string `json:"id"`
-				} `json:"mergeQueueEntry"`
-			} `json:"enqueuePullRequest"`
-		} `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-		} `json:"errors"`
-	}
-
-	body := struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}{
-		Query:     mutation,
-		Variables: map[string]any{"prID": pr.NodeID},
-	}
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(body); err != nil {
-		return fmt.Errorf("encoding GraphQL request: %w", err)
-	}
-
-	// Use the client's base URL to support GitHub Enterprise and testing.
-	graphqlURL := strings.TrimSuffix(m.client.BaseURL.String(), "/") + "/graphql"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphqlURL, &buf)
-	if err != nil {
-		return fmt.Errorf("creating GraphQL request: %w", err)
-	}
-
-	resp, err := m.client.Client().Do(req)
-	if err != nil {
-		return fmt.Errorf("executing GraphQL request: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return fmt.Errorf("decoding GraphQL response: %w", err)
-	}
-
-	if len(result.Errors) > 0 {
-		return fmt.Errorf("GraphQL error: %s", result.Errors[0].Message)
-	}
-
-	m.Log(ctx, "enqueued %s/%s#%d into merge queue (entry: %s)",
-		pr.Owner, pr.Repo, pr.Number, result.Data.EnqueuePullRequest.MergeQueueEntry.ID)
-	return nil
-}
-
-// restMerge calls the REST merge API as a fallback.
-func (m *Manager) restMerge(ctx context.Context, pr *PullRequest) error {
 	_, _, err := m.client.PullRequests.Merge(ctx, pr.Owner, pr.Repo, pr.Number, "Merged by miniprow", &github.PullRequestOptions{
 		MergeMethod: m.Options.MergeMethod,
 	})
@@ -224,7 +136,7 @@ func (m *Manager) EnsurePullRequestData(ctx context.Context, pr *PullRequest) er
 		return errors.New("missing basic pull request data (repo/number)")
 	}
 
-	needsData := pr.HeadCommitSHA == "" || pr.Author == "" || pr.NodeID == ""
+	needsData := pr.HeadCommitSHA == "" || pr.Author == ""
 
 	if !needsData {
 		return nil
@@ -239,7 +151,6 @@ func (m *Manager) EnsurePullRequestData(ctx context.Context, pr *PullRequest) er
 	// Assign the missing fields
 	pr.HeadCommitSHA = fullPr.GetHead().GetSHA()
 	pr.Author = fullPr.GetUser().GetLogin()
-	pr.NodeID = fullPr.GetNodeID()
 
 	return nil
 }
