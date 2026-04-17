@@ -30,6 +30,7 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 	"github.com/carabiner-dev/miniprow/plugins/approve"
+	"github.com/carabiner-dev/miniprow/plugins/assign"
 	"github.com/carabiner-dev/miniprow/plugins/help"
 	"github.com/carabiner-dev/miniprow/plugins/hold"
 	"github.com/carabiner-dev/miniprow/plugins/lgtm"
@@ -78,6 +79,7 @@ func New() (*App, error) {
 		review.New(a, a.owners),
 		hold.New(a, a.owners),
 		override.New(a),
+		assign.New(a, a.owners),
 		help.New(a, a.registry),
 	} {
 		if err := a.registry.Register(p); err != nil {

@@ -26,7 +26,7 @@ const (
 )
 
 // Default plugin set applied when the config does not list plugins.
-var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "help"}
+var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "assign", "help"}
 
 // Default required labels applied when the config does not list any.
 var defaultRequiredLabels = []string{"lgtm", "approved"}

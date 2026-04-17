@@ -43,6 +43,9 @@ state on each webhook event.
 | `/approve cancel` | Remove the `approved` label |
 | `/hold` | Block merge with the `do-not-merge/hold` label |
 | `/hold cancel` | Remove the hold |
+| `/assign @user` | Assign OWNERS reviewers/approvers to the PR |
+| `/assign` | Assign yourself |
+| `/unassign @user` | Remove assignees |
 | `/override` | Bypass failing check runs (authorized users only) |
 | `/override cancel` | Remove the override |
 | `/help` | Show available commands |
@@ -66,6 +69,7 @@ default:
 | [review](docs/plugins/review.md) | Maps GitHub UI approvals to labels based on OWNERS roles |
 | [merge-status](docs/plugins/merge-status.md) | Posts a `miniprow` check run reflecting merge readiness |
 | [hold](docs/plugins/hold.md) | Blocks merge via `/hold` (negative label) |
+| [assign](docs/plugins/assign.md) | Manages PR assignees via `/assign` and `/unassign` |
 | [override](docs/plugins/override.md) | Bypasses failing checks via `/override` |
 | [help](docs/plugins/help.md) | Responds to `/help` commands |
 
@@ -76,7 +80,7 @@ repo for org-wide defaults):
 
 ```yaml
 # All fields are optional — these are the defaults.
-plugins: [lgtm, approve, merge, stale-lgtm, merge-status, review, hold, override, help]
+plugins: [lgtm, approve, merge, stale-lgtm, merge-status, review, hold, override, assign, help]
 required_labels: [lgtm, approved]
 admins_are_approvers: true  # treat repo admins as OWNERS approvers
 

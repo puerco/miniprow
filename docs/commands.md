@@ -13,6 +13,10 @@ re-execution of quoted commands.
 | `/approve cancel` | Removes the `approved` label |
 | `/hold` | Adds the `do-not-merge/hold` label, preventing merge |
 | `/hold cancel` | Removes the `do-not-merge/hold` label |
+| `/assign @user1 @user2` | Assigns users to the PR (must be in OWNERS) |
+| `/assign` | Assigns yourself |
+| `/unassign @user1` | Removes users from the PR |
+| `/unassign` | Removes yourself |
 | `/override` | Bypasses failing check runs (authorized users only) |
 | `/override cancel` | Removes the check override |
 | `/help` | Lists all available commands and enabled plugins |
@@ -27,6 +31,8 @@ re-execution of quoted commands.
   changed by the PR.
 - `/hold` — the PR author, or any OWNERS reviewer/approver for the
   changed files.
+- `/assign` — anyone (but assignees must be OWNERS reviewers/approvers).
+- `/unassign` — anyone.
 - `/override` — only users listed in `override.allow` in `.miniprow.yaml`.
 - `/help` — anyone.
 
