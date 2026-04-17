@@ -125,7 +125,8 @@ func (a *App) Start() error {
 		)
 	} else {
 		log.InfoContext(ctx, "private key parsed successfully", "key_length", len(a.config.PrivateKey))
-		// Try generating a JWT to verify the full flow works.
+		// Try generating a JWT and calling GitHub's /app endpoint to
+		// verify the full auth flow works at startup.
 		testJWT, err := a.generateJWT()
 		if err != nil {
 			log.ErrorContext(ctx, "test JWT generation failed", "err", err)
@@ -135,6 +136,25 @@ func (a *App) Start() error {
 				"jwt_length", len(testJWT),
 				"jwt_prefix", testJWT[:min(len(testJWT), 50)],
 			)
+			// Verify JWT against GitHub API
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/app", nil)
+			req.Header.Set("Authorization", "Bearer "+testJWT)
+			req.Header.Set("Accept", "application/vnd.github.v3+json")
+			resp, err := a.client.Do(req)
+			if err != nil {
+				log.ErrorContext(ctx, "JWT verification request failed", "err", err)
+			} else {
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close() //nolint:errcheck
+				if resp.StatusCode == http.StatusOK {
+					log.InfoContext(ctx, "JWT verified against GitHub API", "status", resp.StatusCode)
+				} else {
+					log.ErrorContext(ctx, "JWT rejected by GitHub API",
+						"status", resp.StatusCode,
+						"response", string(body[:min(len(body), 200)]),
+					)
+				}
+			}
 		}
 	}
 
