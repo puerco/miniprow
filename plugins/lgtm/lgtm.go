@@ -70,7 +70,7 @@ func (*Plugin) Help() string {
 **Notes:**
 - By default, PR authors cannot ` + "`/lgtm`" + ` their own PRs (configurable via ` + "`lgtm.allow_author`" + `)
 - The ` + "`lgtm`" + ` label is automatically removed when new commits are pushed (stale-lgtm)
-- When ` + "`lgtm.auto_lgtm_owners`" + ` is enabled, the label is auto-applied on PRs from OWNERS reviewers/approvers`
+- When ` + "`lgtm.auto_lgtm_reviewers`" + ` is enabled, the label is auto-applied on PRs from OWNERS reviewers/approvers`
 }
 
 // Labels implements plugins.LabelProvider.
@@ -159,7 +159,7 @@ func (p *Plugin) handleComment(ctx context.Context, ev *plugins.Event, cfg *conf
 // handlePullRequest auto-applies lgtm when the author is a reviewer or
 // approver in OWNERS for any changed file and auto_lgtm_owners is enabled.
 func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
-	if !cfg.LGTM.AutoLGTMOwners {
+	if !cfg.LGTM.AutoLGTMReviewers {
 		return nil
 	}
 
@@ -216,7 +216,7 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return nil
 	}
 
-	if !inAllowList(cfg.LGTM.AutoLGTMAllowList, author) {
+	if !inAllowList(cfg.LGTM.Allow, author) {
 		log.InfoContext(ctx, "auto-lgtm: author is in OWNERS but not in allow list")
 		return nil
 	}

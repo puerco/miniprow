@@ -229,7 +229,7 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return nil
 	}
 
-	if !inAllowList(cfg.Approve.AutoApproveAllowList, author) {
+	if !inAllowList(cfg.Approve.Allow, author) {
 		log.InfoContext(ctx, "auto-approve: author is an approver but not in allow list")
 		return nil
 	}

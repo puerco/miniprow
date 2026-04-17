@@ -46,15 +46,15 @@ type LGTMConfig struct {
 	// AllowAuthor lets a PR author /lgtm their own PR. Defaults to false.
 	AllowAuthor bool `json:"allow_author,omitempty"`
 
-	// AutoLGTMOwners automatically applies the "lgtm" label when a PR
-	// is opened (or updated) by a user listed as a reviewer or approver
-	// in OWNERS for any of the changed files. Defaults to false.
-	AutoLGTMOwners bool `json:"auto_lgtm_owners,omitempty"`
+	// AutoLGTMReviewers automatically applies the "lgtm" label when a
+	// PR is opened (or updated) by a user listed as a reviewer or
+	// approver in OWNERS for any of the changed files. Defaults to false.
+	AutoLGTMReviewers bool `json:"auto_lgtm_reviewers,omitempty"`
 
-	// AutoLGTMAllowList restricts auto-lgtm to the listed users (case-
-	// insensitive GitHub logins). When empty or nil, any OWNERS
-	// reviewer/approver is eligible for auto-lgtm.
-	AutoLGTMAllowList []string `json:"auto_lgtm_allow_list,omitempty"`
+	// Allow restricts auto-lgtm to the listed users (case-insensitive
+	// GitHub logins). When empty or nil, any OWNERS reviewer/approver
+	// is eligible for auto-lgtm.
+	Allow []string `json:"allow,omitempty"`
 }
 
 // ApproveConfig configures the approve plugin.
@@ -64,10 +64,10 @@ type ApproveConfig struct {
 	// in OWNERS for all changed files. Defaults to false.
 	AutoApproveOwners bool `json:"auto_approve_owners,omitempty"`
 
-	// AutoApproveAllowList restricts auto-approve to the listed users
-	// (case-insensitive GitHub logins). When empty or nil, any OWNERS
-	// approver is eligible for auto-approve.
-	AutoApproveAllowList []string `json:"auto_approve_allow_list,omitempty"`
+	// Allow restricts auto-approve to the listed users (case-insensitive
+	// GitHub logins). When empty or nil, any OWNERS approver is eligible
+	// for auto-approve.
+	Allow []string `json:"allow,omitempty"`
 }
 
 // ReviewConfig configures the review plugin that maps GitHub UI
