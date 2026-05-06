@@ -32,6 +32,12 @@ const CheckName = "miniprow"
 // Name is the plugin's registry identifier.
 const Name = "merge-status"
 
+// GitHub check run status and conclusion values.
+const (
+	statusCompleted   = "completed"
+	conclusionSuccess = "success"
+)
+
 // Plugin implements plugins.Plugin.
 type Plugin struct {
 	factory  plugins.ClientFactory
@@ -72,6 +78,8 @@ func (*Plugin) Handles(t plugins.EventType) bool {
 	case plugins.EventPullRequest, plugins.EventIssueComment,
 		plugins.EventCheckSuite, plugins.EventCheckRun:
 		return true
+	case plugins.EventPullRequestReview, plugins.EventPush:
+		return false
 	}
 	return false
 }
@@ -176,6 +184,9 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 			})
 		}
 		return out, nil
+
+	case plugins.EventPullRequestReview, plugins.EventPush:
+		return nil, nil
 	}
 	return nil, nil
 }
@@ -211,9 +222,9 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// pending tracks conditions that aren't met yet but aren't errors
 	// (missing labels, pending checks). These produce a "neutral" (yellow)
 	// check run — the PR is waiting, not broken.
-	// errors track actual failures (failed checks, forbidden labels).
+	// problems track actual failures (failed checks, forbidden labels).
 	var pending []string
-	var errors []string
+	var problems []string
 
 	// 1. Required labels from config.
 	for _, required := range cfg.RequiredLabels {
@@ -230,7 +241,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		pending = append(pending, cr.pending)
 	}
 	if cr.failed != "" && !overridden {
-		errors = append(errors, cr.failed)
+		problems = append(problems, cr.failed)
 	} else if cr.failed != "" && overridden {
 		log.InfoContext(ctx, "checks failing but override is active, skipping failures")
 	}
@@ -249,40 +260,43 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		pending = append(pending, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
 	}
 	for _, a := range presentForbid {
-		errors = append(errors, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
+		problems = append(problems, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
 	}
 
 	// Build the check run output.
 	var (
-		status     string // "completed" or "in_progress"
-		conclusion string // only set when status is "completed"
+		status     string // statusCompleted or statusInProgress
+		conclusion string // only set when status is statusCompleted
 		title      string
 		summary    string
 	)
-	allProblems := append(pending, errors...)
+	allProblems := make([]string, 0, len(pending)+len(problems))
+	allProblems = append(allProblems, pending...)
+	allProblems = append(allProblems, problems...)
 
-	if len(allProblems) == 0 && noCI {
-		status = "completed"
-		conclusion = "success"
+	switch {
+	case len(allProblems) == 0 && noCI:
+		status = statusCompleted
+		conclusion = conclusionSuccess
 		title = "Ready to merge (auto-merge disabled — no CI checks found)"
 		summary = "All required labels are present and audit is clean, but no external CI checks were found. " +
 			"miniprow will not auto-merge until at least one CI check is configured. " +
 			"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
-	} else if len(allProblems) == 0 {
-		status = "completed"
-		conclusion = "success"
+	case len(allProblems) == 0:
+		status = statusCompleted
+		conclusion = conclusionSuccess
 		title = "Ready to merge"
 		summary = "All required labels are present, checks pass, and audit is clean."
-	} else if len(errors) > 0 {
+	case len(problems) > 0:
 		// Actual failures — red (completed + failure).
-		status = "completed"
+		status = statusCompleted
 		conclusion = "failure"
 		title = fmt.Sprintf("Not ready to merge — %s", allProblems[0])
 		if len(allProblems) > 1 {
 			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", allProblems[0], len(allProblems)-1)
 		}
 		summary = strings.Join(allProblems, "\n")
-	} else {
+	default:
 		// Only pending conditions — in_progress blocks merge in branch
 		// protection (unlike neutral which allows it).
 		status = "in_progress"
@@ -304,7 +318,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 			Summary: github.Ptr(summary),
 		},
 	}
-	if status == "completed" {
+	if status == statusCompleted {
 		opts.Conclusion = github.Ptr(conclusion)
 	}
 	_, _, err = client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, opts)
@@ -322,7 +336,7 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// pull_request labeled/unlabeled events fire AFTER the label change
 	// has propagated, making them safe for merge decisions.
 	canMerge := eventType != plugins.EventIssueComment
-	if conclusion == "success" && canMerge && !noCI && cfg.IsAutoMerge() {
+	if conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge() {
 		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		// Build a state fingerprint from SHA + sorted label names so
 		// that any label change (hold, override, lgtm, approved) also
@@ -425,20 +439,21 @@ func isTransient(err error) bool {
 func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
 	var msg string
 	errStr := mergeErr.Error()
-	if strings.Contains(errStr, "403") {
+	switch {
+	case strings.Contains(errStr, "403"):
 		msg = "Merge failed: GitHub rejected the merge request (403). " +
 			"This usually means branch protection has `enforce_admins` enabled " +
 			"and a non-required check is failing. The `/override` label only " +
 			"affects miniprow's own check — GitHub's merge API independently " +
 			"enforces that all checks pass when `enforce_admins` is on.\n\n" +
 			"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
-	} else if strings.Contains(errStr, "405") {
+	case strings.Contains(errStr, "405"):
 		msg = "Merge failed: the PR is not in a mergeable state (405). " +
 			"This can happen if there are merge conflicts or the branch is out of date."
-	} else if strings.Contains(errStr, "409") {
+	case strings.Contains(errStr, "409"):
 		msg = "Merge failed: conflict (409). The head branch may have been modified. " +
 			"A new merge attempt will be made when the PR is updated."
-	} else {
+	default:
 		msg = fmt.Sprintf("Merge failed: %v\n\nA new attempt will be made when the PR state changes.", mergeErr)
 	}
 	_, _, err := client.Issues.CreateComment(ctx, pr.owner, pr.repo, pr.number, &github.IssueComment{

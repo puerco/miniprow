@@ -94,6 +94,8 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		return p.handleComment(ctx, ev, cfg)
 	case plugins.EventPullRequest:
 		return p.handlePullRequest(ctx, ev, cfg)
+	case plugins.EventPullRequestReview, plugins.EventCheckSuite, plugins.EventCheckRun, plugins.EventPush:
+		// Not handled by lgtm.
 	}
 	return nil
 }
@@ -281,8 +283,15 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 	var tree *owners.Tree
 	var paths []string
 	if p.trees != nil {
-		tree, _ = p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
-		paths, _ = listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+		var treeErr, pathsErr error
+		tree, treeErr = p.trees.Tree(ctx, 0, pr.Owner, pr.Repo)
+		if treeErr != nil {
+			tree = nil
+		}
+		paths, pathsErr = listChangedFiles(ctx, client, pr.Owner, pr.Repo, pr.Number)
+		if pathsErr != nil {
+			paths = nil
+		}
 	}
 
 	for _, c := range comments {
@@ -296,7 +305,10 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 				continue
 			}
 			// Verify the commenter is a collaborator or OWNERS member.
-			isCollab, _, _ := client.Repositories.IsCollaborator(ctx, pr.Owner, pr.Repo, commenter)
+			isCollab, _, collabErr := client.Repositories.IsCollaborator(ctx, pr.Owner, pr.Repo, commenter)
+			if collabErr != nil {
+				isCollab = false
+			}
 			isOwner := false
 			if tree != nil {
 				isAdmin := cfg.AreAdminsApprovers() && plugins.IsRepoAdmin(ctx, client, pr.Owner, pr.Repo, commenter)
@@ -472,18 +484,4 @@ func equalFoldNonEmpty(a, b string) bool {
 		return false
 	}
 	return strings.EqualFold(a, b)
-}
-
-// inAllowList returns true if the list is empty (everyone allowed) or
-// if user is in the list (case-insensitive).
-func inAllowList(list []string, user string) bool {
-	if len(list) == 0 {
-		return true
-	}
-	for _, u := range list {
-		if strings.EqualFold(u, user) {
-			return true
-		}
-	}
-	return false
 }

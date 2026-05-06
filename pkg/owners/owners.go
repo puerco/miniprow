@@ -39,6 +39,8 @@ func (r Role) String() string {
 		return "reviewer"
 	case RoleApprover:
 		return "approver"
+	case RoleNone:
+		return "none"
 	default:
 		return "none"
 	}

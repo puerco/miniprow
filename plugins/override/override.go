@@ -152,7 +152,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 func overrideBlocked(ctx context.Context, client *github.Client, owner, repo string) (blocked bool, reason string) {
 	prot, resp, err := client.Repositories.GetBranchProtection(ctx, owner, repo, "main")
 	if err != nil {
-		if resp != nil && resp.StatusCode == 404 {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			// No branch protection — override will work.
 			return false, ""
 		}

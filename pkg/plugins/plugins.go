@@ -219,7 +219,7 @@ func (r *Registry) CollectAudit(ctx context.Context, client *github.Client, pr P
 // EvaluateAudit checks assertions against the actual labels on a PR.
 // Returns lists of unsatisfied required labels and present-but-forbidden
 // labels, each with their reasons.
-func EvaluateAudit(assertions []LabelAssertion, actualLabels map[string]struct{}) (missingRequired []LabelAssertion, presentForbidden []LabelAssertion) {
+func EvaluateAudit(assertions []LabelAssertion, actualLabels map[string]struct{}) (missingRequired, presentForbidden []LabelAssertion) {
 	// Collect the strongest assertion per label. If ANY plugin requires
 	// it, it's required. If ANY plugin forbids it, it's forbidden.
 	required := map[string][]string{}  // label -> reasons

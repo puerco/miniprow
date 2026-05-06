@@ -155,11 +155,12 @@ func (p *Plugin) repoSetup(ctx context.Context, client *github.Client, owner, re
 	}
 
 	// Check .miniprow.yaml exists (in repo or org).
-	if fileExists(ctx, client, owner, repo, config.ConfigFile) {
+	switch {
+	case fileExists(ctx, client, owner, repo, config.ConfigFile):
 		ok = append(ok, ".miniprow.yaml found in repo")
-	} else if fileExists(ctx, client, owner, config.OrgConfigRepo, config.ConfigFile) {
+	case fileExists(ctx, client, owner, config.OrgConfigRepo, config.ConfigFile):
 		ok = append(ok, ".miniprow.yaml found in org .github repo (no repo-level override)")
-	} else {
+	default:
 		ok = append(ok, "No .miniprow.yaml found (using built-in defaults)")
 	}
 
@@ -215,13 +216,13 @@ func (p *Plugin) repoSetup(ctx context.Context, client *github.Client, owner, re
 	b.WriteString("### miniprow repo-setup check\n\n")
 	if len(ok) > 0 {
 		for _, s := range ok {
-			b.WriteString(fmt.Sprintf("- :white_check_mark: %s\n", s))
+			fmt.Fprintf(&b, "- :white_check_mark: %s\n", s)
 		}
 	}
 	if len(issues) > 0 {
 		b.WriteString("\n**Issues found:**\n\n")
 		for _, s := range issues {
-			b.WriteString(fmt.Sprintf("- :warning: %s\n", s))
+			fmt.Fprintf(&b, "- :warning: %s\n", s)
 		}
 	} else {
 		b.WriteString("\nNo issues found! The repository is fully configured.\n")

@@ -129,7 +129,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 	case owners.RoleReviewer:
 		labels = cfg.Review.ReviewerLabels
 		log.InfoContext(ctx, "GitHub approval from OWNERS reviewer", "labels", labels)
-	default:
+	case owners.RoleNone:
 		log.InfoContext(ctx, "GitHub approval from non-OWNERS user, ignoring")
 		return nil
 	}
@@ -179,7 +179,7 @@ func (p *Plugin) Audit(ctx context.Context, client *github.Client, pr plugins.PR
 			labels = cfg.Review.ApproverLabels
 		case owners.RoleReviewer:
 			labels = cfg.Review.ReviewerLabels
-		default:
+		case owners.RoleNone:
 			continue
 		}
 		for _, l := range labels {
