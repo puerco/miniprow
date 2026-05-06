@@ -316,6 +316,15 @@ func (a *App) dispatch(ctx context.Context, eventType plugins.EventType, body []
 		return
 	}
 
+	// Skip events targeting a PR that's already closed or merged —
+	// miniprow has no business reacting to comments, reviews, or label
+	// changes on a finished PR.
+	if number, closed := closedPRNumber(pev); closed {
+		log.InfoContext(ctx, "skipping event on closed/merged PR",
+			"repo", owner+"/"+repo, "pr", number)
+		return
+	}
+
 	// Push events on the repo's main branch bust the caches before
 	// plugins see the event. A push to the .github repo invalidates
 	// all cached configs since it serves as the org-wide fallback.
@@ -365,6 +374,45 @@ func eventRepo(ev *plugins.Event) (owner, repo string, ok bool) {
 		return r.GetOwner().GetName(), r.GetName(), r.GetName() != ""
 	}
 	return "", "", false
+}
+
+// stateClosed is the GitHub PR/issue state value for closed (and
+// merged) PRs.
+const stateClosed = "closed"
+
+// closedPRNumber reports whether the event targets a PR known to be
+// closed (covers merged PRs, since GitHub sets state to "closed" on
+// merge). Returns the PR number for logging. Events without PR state
+// in their payload (check_suite, check_run, push) return false.
+func closedPRNumber(ev *plugins.Event) (int, bool) {
+	switch ev.Type {
+	case plugins.EventPullRequest:
+		if ev.PullRequest == nil {
+			return 0, false
+		}
+		pr := ev.PullRequest.GetPullRequest()
+		return ev.PullRequest.GetNumber(), pr.GetState() == stateClosed
+	case plugins.EventPullRequestReview:
+		if ev.PullRequestReview == nil {
+			return 0, false
+		}
+		pr := ev.PullRequestReview.GetPullRequest()
+		return pr.GetNumber(), pr.GetState() == stateClosed
+	case plugins.EventIssueComment:
+		if ev.IssueComment == nil {
+			return 0, false
+		}
+		issue := ev.IssueComment.GetIssue()
+		if !issue.IsPullRequest() {
+			return 0, false
+		}
+		return issue.GetNumber(), issue.GetState() == stateClosed
+	case plugins.EventCheckSuite, plugins.EventCheckRun, plugins.EventPush:
+		// These events don't carry PR state in the webhook payload, so
+		// we can't tell here whether the PR is closed.
+		return 0, false
+	}
+	return 0, false
 }
 
 // isMainBranchPush reports whether a push event targets the
