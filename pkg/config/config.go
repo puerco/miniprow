@@ -33,17 +33,17 @@ var defaultRequiredLabels = []string{"lgtm", "approved"}
 
 // Config is the parsed `.miniprow.yaml` contents with defaults applied.
 type Config struct {
-	Plugins        []string    `json:"plugins,omitempty"`
-	RequiredLabels []string    `json:"required_labels,omitempty"`
+	Plugins        []string `json:"plugins,omitempty"`
+	RequiredLabels []string `json:"required_labels,omitempty"`
 
 	// AdminsAreApprovers treats repository admins as if they are listed
 	// in the root OWNERS approvers file. Defaults to true.
-	AdminsAreApprovers *bool `json:"admins_are_approvers,omitempty"`
-	LGTM    LGTMConfig    `json:"lgtm,omitzero"`
-	Approve ApproveConfig `json:"approve,omitzero"`
-	Review   ReviewConfig   `json:"review,omitzero"`
-	Override OverrideConfig `json:"override,omitzero"`
-	Merge    MergeConfig    `json:"merge,omitzero"`
+	AdminsAreApprovers *bool          `json:"admins_are_approvers,omitempty"`
+	LGTM               LGTMConfig     `json:"lgtm,omitzero"`
+	Approve            ApproveConfig  `json:"approve,omitzero"`
+	Review             ReviewConfig   `json:"review,omitzero"`
+	Override           OverrideConfig `json:"override,omitzero"`
+	Merge              MergeConfig    `json:"merge,omitzero"`
 }
 
 // LGTMConfig configures the lgtm plugin.

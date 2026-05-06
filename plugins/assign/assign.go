@@ -98,7 +98,7 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 			"commenter", commenter,
 			"command", cmd.Name,
 		)
-		ctx = clog.WithLogger(ctx, log)
+		ctx := clog.WithLogger(ctx, log)
 
 		client, err := p.factory.InstallationClient(ctx, ev.Installation)
 		if err != nil {
@@ -172,7 +172,7 @@ func (p *Plugin) assign(
 	if len(rejected) > 0 {
 		msg := fmt.Sprintf("Cannot assign %s — not listed in OWNERS for the changed files.",
 			formatUsers(rejected))
-		if _, err := postComment(ctx, client, owner, repo, number, msg); err != nil {
+		if err := postComment(ctx, client, owner, repo, number, msg); err != nil {
 			return err
 		}
 	}
@@ -217,7 +217,9 @@ func (p *Plugin) unassign(
 		if !authorized {
 			log.InfoContext(ctx, "rejecting /unassign: not authorized to unassign others")
 			msg := fmt.Sprintf("@%s: you can only /unassign yourself. To unassign others you must be an OWNERS reviewer/approver.", commenter)
-			_, _ = postComment(ctx, client, owner, repo, number, msg)
+			if err := postComment(ctx, client, owner, repo, number, msg); err != nil {
+				log.WarnContext(ctx, "posting /unassign rejection comment", "err", err)
+			}
 			// Still allow self-unassign if present.
 			if len(selfOnly) == 0 {
 				return nil
@@ -226,7 +228,9 @@ func (p *Plugin) unassign(
 		}
 	}
 
-	toRemove := append(selfOnly, others...)
+	toRemove := make([]string, 0, len(selfOnly)+len(others))
+	toRemove = append(toRemove, selfOnly...)
+	toRemove = append(toRemove, others...)
 	if len(toRemove) == 0 {
 		return nil
 	}
@@ -305,12 +309,11 @@ func formatUsers(users []string) string {
 	return strings.Join(formatted, ", ")
 }
 
-func postComment(ctx context.Context, client *github.Client, owner, repo string, number int, body string) (*github.IssueComment, error) {
-	c, _, err := client.Issues.CreateComment(ctx, owner, repo, number, &github.IssueComment{
+func postComment(ctx context.Context, client *github.Client, owner, repo string, number int, body string) error {
+	if _, _, err := client.Issues.CreateComment(ctx, owner, repo, number, &github.IssueComment{
 		Body: github.Ptr(body),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("posting comment: %w", err)
+	}); err != nil {
+		return fmt.Errorf("posting comment: %w", err)
 	}
-	return c, nil
+	return nil
 }

@@ -101,7 +101,7 @@ func (a *App) RegisterPlugin(p plugins.Plugin) error {
 func baseLogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelDebug,
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.LevelKey {
 				a.Key = "severity"
 			}
@@ -149,22 +149,31 @@ func (a *App) Start() error {
 				"jwt_prefix", testJWT[:min(len(testJWT), 50)],
 			)
 			// Verify JWT against GitHub API
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/app", nil)
-			req.Header.Set("Authorization", "Bearer "+testJWT)
-			req.Header.Set("Accept", "application/vnd.github.v3+json")
-			resp, err := a.client.Do(req)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/app", nil)
 			if err != nil {
-				log.ErrorContext(ctx, "JWT verification request failed", "err", err)
+				log.ErrorContext(ctx, "building JWT verification request", "err", err)
 			} else {
-				body, _ := io.ReadAll(resp.Body)
-				resp.Body.Close() //nolint:errcheck
-				if resp.StatusCode == http.StatusOK {
-					log.InfoContext(ctx, "JWT verified against GitHub API", "status", resp.StatusCode)
+				req.Header.Set("Authorization", "Bearer "+testJWT)
+				req.Header.Set("Accept", "application/vnd.github.v3+json")
+				resp, err := a.client.Do(req)
+				if err != nil {
+					log.ErrorContext(ctx, "JWT verification request failed", "err", err)
 				} else {
-					log.ErrorContext(ctx, "JWT rejected by GitHub API",
-						"status", resp.StatusCode,
-						"response", string(body[:min(len(body), 200)]),
-					)
+					body, readErr := io.ReadAll(resp.Body)
+					if closeErr := resp.Body.Close(); closeErr != nil {
+						log.WarnContext(ctx, "closing JWT verification response body", "err", closeErr)
+					}
+					switch {
+					case readErr != nil:
+						log.ErrorContext(ctx, "reading JWT verification response body", "err", readErr)
+					case resp.StatusCode == http.StatusOK:
+						log.InfoContext(ctx, "JWT verified against GitHub API", "status", resp.StatusCode)
+					default:
+						log.ErrorContext(ctx, "JWT rejected by GitHub API",
+							"status", resp.StatusCode,
+							"response", string(body[:min(len(body), 200)]),
+						)
+					}
 				}
 			}
 		}
@@ -262,7 +271,7 @@ func (a *App) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	case "issue_comment":
 		a.handleCommentEvent(body, w, r)
 	case "pull_request_review":
-		a.dispatch(r.Context(), plugins.EventPullRequestReview, body)
+		a.dispatch(ctx, plugins.EventPullRequestReview, body)
 		w.WriteHeader(http.StatusOK)
 	case "check_suite":
 		a.handleCheckSuiteEvent(body, w, r)

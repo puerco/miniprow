@@ -99,6 +99,8 @@ func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Conf
 		return p.handleComment(ctx, ev, cfg)
 	case plugins.EventPullRequest:
 		return p.handlePullRequest(ctx, ev, cfg)
+	case plugins.EventPullRequestReview, plugins.EventCheckSuite, plugins.EventCheckRun, plugins.EventPush:
+		// Not handled by approve.
 	}
 	return nil
 }
@@ -191,8 +193,10 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return errors.New("pull request payload missing")
 	}
 
+	// Skip "synchronize": the label is sticky across pushes, and
+	// re-adding on every push only produces noisy webhook traffic.
 	action := pr.GetAction()
-	if action != "opened" && action != "synchronize" && action != "reopened" {
+	if action != "opened" && action != "reopened" {
 		return nil
 	}
 
@@ -372,29 +376,6 @@ func listChangedFiles(ctx context.Context, client *github.Client, owner, repo st
 		opt.Page = resp.NextPage
 	}
 	return out, nil
-}
-
-func containsFold(set []string, needle string) bool {
-	for _, s := range set {
-		if strings.EqualFold(s, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-// inAllowList returns true if the list is empty (everyone allowed) or
-// if user is in the list (case-insensitive).
-func inAllowList(list []string, user string) bool {
-	if len(list) == 0 {
-		return true
-	}
-	for _, u := range list {
-		if strings.EqualFold(u, user) {
-			return true
-		}
-	}
-	return false
 }
 
 func reject(ctx context.Context, client *github.Client, owner, repo string, number int, commenter, reason string) error {
