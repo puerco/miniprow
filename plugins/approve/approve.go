@@ -191,8 +191,10 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return errors.New("pull request payload missing")
 	}
 
+	// Skip "synchronize": the label is sticky across pushes, and
+	// re-adding on every push only produces noisy webhook traffic.
 	action := pr.GetAction()
-	if action != "opened" && action != "synchronize" && action != "reopened" {
+	if action != "opened" && action != "reopened" {
 		return nil
 	}
 

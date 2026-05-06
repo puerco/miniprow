@@ -193,8 +193,10 @@ func (p *Plugin) handlePullRequest(ctx context.Context, ev *plugins.Event, cfg *
 		return errors.New("pull request payload missing")
 	}
 
+	// Skip "synchronize" so auto-apply does not fight stale-lgtm,
+	// which removes the label on new commits.
 	action := pr.GetAction()
-	if action != "opened" && action != "synchronize" && action != "reopened" {
+	if action != "opened" && action != "reopened" {
 		return nil
 	}
 
