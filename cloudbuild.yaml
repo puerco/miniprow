@@ -1,10 +1,22 @@
 # SPDX-FileCopyrightText: Copyright 2025 Carabiner Systems, Inc
 
-# Cloud Build configuration for building and pushing container images
-# Triggered on pushes to main branch or on tags
+# Cloud Build configuration for branch-triggered builds (push to main).
+# Builds the image inline with ko, tags it with the commit SHA, pushes
+# to AR, then deploys the new revision (by digest) to the dev Cloud Run
+# service. Tag-triggered release builds use cloudbuild-release.yaml.
+#
+# Substitutions are supplied by the trigger in the infra repo
+# (environments/dev/service_miniprow.tf). Required:
+#   _REGISTRY      e.g. us-central1-docker.pkg.dev/carabiner-core/images
+#   _IMAGE_NAME    e.g. miniprow
+#   _SERVICE_NAME  e.g. miniprow
+#   _REGION        e.g. us-central1
+#   _DEV_PROJECT   e.g. carabiner-infra-dev
 
 steps:
-  # Build and push images using ko via make
+  # Build and push image with ko --bare. Writes the digest-pinned ref
+  # to /workspace/image-ref so the deploy step can reference the exact
+  # image we just produced.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
     entrypoint: 'bash'
     args:
@@ -12,10 +24,9 @@ steps:
       - |
         set -e
 
-        # Install Go
+        # Install Go (version pinned by go.mod).
         apt-get update && apt-get install -y wget
 
-        # Extract Go version from go.mod
         GO_VERSION=$$(grep '^go ' go.mod | awk '{print $$2}')
         echo "Installing Go version: $$GO_VERSION"
 
@@ -25,30 +36,38 @@ steps:
         export GOPATH="/workspace/go"
         export PATH="$$GOPATH/bin:$$PATH"
 
-        # Install ko
+        # Install ko (pinned version)
         KO_VERSION=0.18.1
         curl -sSfL "https://github.com/ko-build/ko/releases/download/v$${KO_VERSION}/ko_$${KO_VERSION}_Linux_x86_64.tar.gz" | tar -xzf - -C /usr/local/bin ko
 
-        # Build and push multi-arch image
-        IMAGE=$(ko build ./cmd/server \
+        # Build and push tagged with the commit SHA so humans can find
+        # the image in AR by SHA. Deploy below uses the digest written
+        # to /workspace/image-ref.
+        IMAGE=$$(ko build ./cmd/server \
           --bare \
-          --platform=linux/amd64)
-        echo "Built: $${IMAGE}"
-
-        # Deploy the new image to Cloud Run
-        gcloud run services update ${_SERVICE_NAME} \
-          --region=${_REGION} \
-          --image="$${IMAGE}"
+          --platform=linux/amd64 \
+          --tags=${SHORT_SHA})
+        echo "Built: $$IMAGE"
+        echo "$$IMAGE" > /workspace/image-ref
     env:
-      - 'KO_DOCKER_REPO=${_REGISTRY}/miniprow'
+      - 'KO_DOCKER_REPO=${_REGISTRY}/${_IMAGE_NAME}'
       - 'GOPROXY=https://proxy.golang.org,direct'
+
+  # Deploy to dev's Cloud Run service by digest.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+        IMAGE=$$(cat /workspace/image-ref)
+        echo "Deploying ${_SERVICE_NAME} to ${_DEV_PROJECT}: $$IMAGE"
+        gcloud run services update ${_SERVICE_NAME} \
+          --image="$$IMAGE" \
+          --region=${_REGION} \
+          --project=${_DEV_PROJECT}
 
 options:
   logging: CLOUD_LOGGING_ONLY
 
-timeout: '1200s'  # 20 minutes
-
-substitutions:
-  _REGISTRY: ''                # set via the trigger (e.g. us-central1-docker.pkg.dev/<project>/<repo>)
-  _SERVICE_NAME: 'miniprow'   # Cloud Run service name
-  _REGION: 'us-central1'      # Cloud Run region
+timeout: '1200s' # 20 minutes
