@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: Copyright 2026 Carabiner Systems, Inc
+
+# Cloud Build configuration for tag-triggered release builds.
+# Fires when a semver tag (e.g. v1.2.3) is pushed. Builds the image,
+# tags it with the git tag, the commit SHA, and "latest", pushes all
+# three to AR, then deploys the new revision (by digest) to BOTH dev
+# and prod Cloud Run services.
+#
+# Branch-triggered (push to main) builds use cloudbuild.yaml.
+#
+# Substitutions are supplied by the trigger in the infra repo
+# (environments/dev/service_miniprow.tf). Required:
+#   _REGISTRY      e.g. us-central1-docker.pkg.dev/carabiner-core/images
+#   _IMAGE_NAME    e.g. miniprow
+#   _SERVICE_NAME  e.g. miniprow
+#   _REGION        e.g. us-central1
+#   _DEV_PROJECT   e.g. carabiner-infra-dev
+#   _PROD_PROJECT  e.g. carabiner-infra-prod
+
+steps:
+  # Build and push image with ko --bare. Pushes three tags onto the
+  # same image: the semver tag (canonical release identifier), the
+  # commit SHA (immutable build identity), and "latest" (convenience
+  # alias). Deploys below use the digest, not a tag — semver tags
+  # should be immutable but that's a convention, not a guarantee.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+
+        # Install Go (version pinned by go.mod).
+        apt-get update && apt-get install -y wget
+
+        GO_VERSION=$$(grep '^go ' go.mod | awk '{print $$2}')
+        echo "Installing Go version: $$GO_VERSION"
+
+        wget -q https://go.dev/dl/go$${GO_VERSION}.linux-amd64.tar.gz
+        tar -C /usr/local -xzf go$${GO_VERSION}.linux-amd64.tar.gz
+        export PATH="/usr/local/go/bin:$$PATH"
+        export GOPATH="/workspace/go"
+        export PATH="$$GOPATH/bin:$$PATH"
+
+        # Install ko (pinned version)
+        KO_VERSION=0.18.1
+        curl -sSfL "https://github.com/ko-build/ko/releases/download/v$${KO_VERSION}/ko_$${KO_VERSION}_Linux_x86_64.tar.gz" | tar -xzf - -C /usr/local/bin ko
+
+        IMAGE=$$(ko build ./cmd/server \
+          --bare \
+          --platform=linux/amd64 \
+          --tags="${TAG_NAME},${SHORT_SHA},latest")
+        echo "Built: $$IMAGE"
+        echo "$$IMAGE" > /workspace/image-ref
+    env:
+      - 'KO_DOCKER_REPO=${_REGISTRY}/${_IMAGE_NAME}'
+      - 'GOPROXY=https://proxy.golang.org,direct'
+
+  # Deploy the release image to dev (by digest).
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+        IMAGE=$$(cat /workspace/image-ref)
+        echo "Deploying ${_SERVICE_NAME} to ${_DEV_PROJECT}: $$IMAGE"
+        gcloud run services update ${_SERVICE_NAME} \
+          --image="$$IMAGE" \
+          --region=${_REGION} \
+          --project=${_DEV_PROJECT}
+
+  # Deploy the release image to prod (by digest).
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+        IMAGE=$$(cat /workspace/image-ref)
+        echo "Deploying ${_SERVICE_NAME} to ${_PROD_PROJECT}: $$IMAGE"
+        gcloud run services update ${_SERVICE_NAME} \
+          --image="$$IMAGE" \
+          --region=${_REGION} \
+          --project=${_PROD_PROJECT}
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: '1800s' # 30 minutes (build + two deploys)
