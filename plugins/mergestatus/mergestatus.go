@@ -86,17 +86,34 @@ func (*Plugin) Handles(t plugins.EventType) bool {
 
 // Handle implements plugins.Plugin.
 func (p *Plugin) Handle(ctx context.Context, ev *plugins.Event, cfg *config.Config) error {
+	// Skip events triggered by our own check run to avoid loops.
+	if ev.Type == plugins.EventCheckRun && ev.CheckRun != nil &&
+		ev.CheckRun.GetCheckRun().GetName() == CheckName {
+		return nil
+	}
+
 	prs, err := affectedPRs(ev)
 	if err != nil {
 		return err
-	}
-	if len(prs) == 0 {
-		return nil
 	}
 
 	client, err := p.factory.InstallationClient(ctx, ev.Installation)
 	if err != nil {
 		return fmt.Errorf("creating installation client: %w", err)
+	}
+
+	// GitHub leaves PullRequests empty on check_run/check_suite events
+	// when the PR head is in a fork. Look up PRs by the commit SHA so
+	// fork PRs still get their merge status refreshed.
+	if len(prs) == 0 {
+		prs, err = lookupPRsByCommit(ctx, client, ev)
+		if err != nil {
+			clog.FromContext(ctx).ErrorContext(ctx, "looking up PRs by commit", "err", err)
+			return nil
+		}
+	}
+	if len(prs) == 0 {
+		return nil
 	}
 
 	for _, pr := range prs {
@@ -170,10 +187,6 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 		if cr == nil {
 			return nil, nil
 		}
-		// Skip updates triggered by our own check run to avoid loops.
-		if cr.GetCheckRun().GetName() == CheckName {
-			return nil, nil
-		}
 		var out []prRef
 		for _, pr := range cr.GetCheckRun().PullRequests {
 			out = append(out, prRef{
@@ -189,6 +202,54 @@ func affectedPRs(ev *plugins.Event) ([]prRef, error) {
 		return nil, nil
 	}
 	return nil, nil
+}
+
+// lookupPRsByCommit asks GitHub which open PRs include the event's head
+// commit. Used as a fallback for fork PRs, where check_run/check_suite
+// webhooks omit the pull_requests array.
+func lookupPRsByCommit(ctx context.Context, client *github.Client, ev *plugins.Event) ([]prRef, error) {
+	var owner, repo, sha string
+	switch ev.Type {
+	case plugins.EventCheckRun:
+		if ev.CheckRun == nil {
+			return nil, nil
+		}
+		owner = ev.CheckRun.GetRepo().GetOwner().GetLogin()
+		repo = ev.CheckRun.GetRepo().GetName()
+		sha = ev.CheckRun.GetCheckRun().GetHeadSHA()
+	case plugins.EventCheckSuite:
+		if ev.CheckSuite == nil {
+			return nil, nil
+		}
+		owner = ev.CheckSuite.GetRepo().GetOwner().GetLogin()
+		repo = ev.CheckSuite.GetRepo().GetName()
+		sha = ev.CheckSuite.GetCheckSuite().GetHeadSHA()
+	case plugins.EventPullRequest, plugins.EventIssueComment,
+		plugins.EventPullRequestReview, plugins.EventPush:
+		return nil, nil
+	}
+	if owner == "" || repo == "" || sha == "" {
+		return nil, nil
+	}
+
+	pulls, _, err := client.PullRequests.ListPullRequestsWithCommit(ctx, owner, repo, sha, nil)
+	if err != nil {
+		return nil, fmt.Errorf("listing PRs for commit %s: %w", sha, err)
+	}
+	var out []prRef
+	for _, pr := range pulls {
+		if pr.GetState() != "open" {
+			continue
+		}
+		out = append(out, prRef{
+			owner:  owner,
+			repo:   repo,
+			number: pr.GetNumber(),
+			sha:    sha,
+			author: pr.GetUser().GetLogin(),
+		})
+	}
+	return out, nil
 }
 
 func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, client *github.Client, pr prRef, cfg *config.Config) error {
