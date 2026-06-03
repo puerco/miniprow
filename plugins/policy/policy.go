@@ -17,8 +17,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/chainguard-dev/clog"
 	papi "github.com/carabiner-dev/policy/api/v1"
+	"github.com/chainguard-dev/clog"
 	"github.com/google/go-github/v84/github"
 
 	"github.com/carabiner-dev/miniprow/pkg/commands"
@@ -274,7 +274,7 @@ func (p *Plugin) evaluateOne(ctx context.Context, client *github.Client, tgt tar
 // check conclusion plus a title and summary.
 func (p *Plugin) runPolicy(ctx context.Context, tgt target, cfg *config.Config, ref *papi.PolicyRef) (conclusion, title, summary string) {
 	id := ref.GetId()
-	res, err := p.evaluator.Evaluate(ctx, ref, cfg.Policy.Repositories, tgt.sha)
+	res, err := p.safeEvaluate(ctx, ref, cfg.Policy.Repositories, tgt.sha)
 	if err != nil {
 		// Fail closed when enforcing: an unverifiable policy must not let
 		// the PR merge. When not enforcing, surface it as non-blocking.
@@ -296,9 +296,22 @@ func (p *Plugin) runPolicy(ctx context.Context, tgt target, cfg *config.Config, 
 			return conclusionFailure, "Policy failed", orDefault(res.Summary, fmt.Sprintf("Policy `%s` failed.", id))
 		}
 		return conclusionNeutral, "Policy failed (not enforced)",
-			"Policy is not enforced (`policy.enforce: false`), so this failure does not block the merge.\n\n"+
+			"Policy is not enforced (`policy.enforce: false`), so this failure does not block the merge.\n\n" +
 				orDefault(res.Summary, fmt.Sprintf("Policy `%s` failed.", id))
 	}
+}
+
+// safeEvaluate runs the evaluator, converting a panic from the embedded
+// verifier into an error so a misbehaving policy or attestation can never
+// take down the server process.
+func (p *Plugin) safeEvaluate(ctx context.Context, ref *papi.PolicyRef, repositories []string, sha string) (res *policyeval.Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			res = nil
+			err = fmt.Errorf("policy evaluation panicked: %v", r)
+		}
+	}()
+	return p.evaluator.Evaluate(ctx, ref, repositories, sha)
 }
 
 func orDefault(s, def string) string {
