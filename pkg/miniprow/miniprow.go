@@ -28,6 +28,7 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/miniprow/options"
 	"github.com/carabiner-dev/miniprow/pkg/owners"
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
+	"github.com/carabiner-dev/miniprow/pkg/policyeval"
 	"github.com/carabiner-dev/miniprow/pkg/pullrequest"
 	"github.com/carabiner-dev/miniprow/plugins/approve"
 	"github.com/carabiner-dev/miniprow/plugins/assign"
@@ -36,6 +37,7 @@ import (
 	"github.com/carabiner-dev/miniprow/plugins/lgtm"
 	"github.com/carabiner-dev/miniprow/plugins/mergestatus"
 	"github.com/carabiner-dev/miniprow/plugins/override"
+	"github.com/carabiner-dev/miniprow/plugins/policy"
 	"github.com/carabiner-dev/miniprow/plugins/review"
 	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
 )
@@ -81,6 +83,7 @@ func New() (*App, error) {
 		override.New(a),
 		assign.New(a, a.owners),
 		help.New(a, a.registry),
+		policy.New(a, policyeval.New(cacheTTL)),
 	} {
 		if err := a.registry.Register(p); err != nil {
 			return nil, fmt.Errorf("registering plugin %q: %w", p.Name(), err)

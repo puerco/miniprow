@@ -113,3 +113,91 @@ func TestExplicitEmptyListOverridesDefault(t *testing.T) {
 		t.Fatalf("required_labels: %v", got.RequiredLabels)
 	}
 }
+
+func TestParsePolicyConfig(t *testing.T) {
+	t.Parallel()
+
+	in := []byte(`
+policy:
+  enforce: false
+  repositories:
+    - github+release://carabiner-dev/demo
+    - jsonl:attestations.jsonl
+  policies:
+    - id: slsa-provenance
+      version: 2
+      location:
+        uri: git+https://github.com/org/policies@main#slsa.json
+    - id: sbom-present
+      location:
+        uri: https://example.com/policies/sbom.json
+        digest:
+          sha256: abc123
+`)
+	got, err := Parse(in)
+	if err != nil {
+		t.Fatalf("Parse err: %v", err)
+	}
+
+	if got.IsPolicyEnforce() {
+		t.Fatal("IsPolicyEnforce: want false")
+	}
+	if want := []string{"github+release://carabiner-dev/demo", "jsonl:attestations.jsonl"}; !reflect.DeepEqual(got.Policy.Repositories, want) {
+		t.Fatalf("repositories: got %v want %v", got.Policy.Repositories, want)
+	}
+	if len(got.Policy.Policies) != 2 {
+		t.Fatalf("policies: got %d want 2", len(got.Policy.Policies))
+	}
+
+	first := got.Policy.Policies[0]
+	if first.GetId() != "slsa-provenance" {
+		t.Fatalf("first id: %q", first.GetId())
+	}
+	if first.GetVersion() != 2 {
+		t.Fatalf("first version: %d", first.GetVersion())
+	}
+	if first.GetLocation().GetUri() != "git+https://github.com/org/policies@main#slsa.json" {
+		t.Fatalf("first uri: %q", first.GetLocation().GetUri())
+	}
+
+	second := got.Policy.Policies[1]
+	if got := second.GetLocation().GetDigest()["sha256"]; got != "abc123" {
+		t.Fatalf("second digest: %q", got)
+	}
+}
+
+func TestPolicyEnforceDefaultsTrue(t *testing.T) {
+	t.Parallel()
+
+	got, err := Parse([]byte("policy:\n  policies:\n    - id: p\n      location:\n        uri: file.json\n"))
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !got.IsPolicyEnforce() {
+		t.Fatal("IsPolicyEnforce: want true by default")
+	}
+}
+
+func TestPolicyValidation(t *testing.T) {
+	t.Parallel()
+
+	for name, in := range map[string]string{
+		"missing id":  "policy:\n  policies:\n    - location:\n        uri: file.json\n",
+		"missing uri": "policy:\n  policies:\n    - id: p\n      location: {}\n",
+		"duplicate id": "policy:\n  policies:\n    - id: p\n      location:\n        uri: a.json\n" +
+			"    - id: p\n      location:\n        uri: b.json\n",
+		"empty repo": "policy:\n  repositories: [\"\"]\n",
+	} {
+		if _, err := Parse([]byte(in)); err == nil {
+			t.Fatalf("%s: expected validation error", name)
+		}
+	}
+}
+
+func TestPolicyInDefaultPlugins(t *testing.T) {
+	t.Parallel()
+
+	if !Default().HasPlugin("policy") {
+		t.Fatal("policy should be in the default plugin set")
+	}
+}
