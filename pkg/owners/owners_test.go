@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+const (
+	userAlice = "alice"
+	userBob   = "bob"
+	fileX     = "pkg/x.go"
+	pathAB    = "a/b"
+)
+
 func mustParseFile(t *testing.T, data string) *File {
 	t.Helper()
 	f, err := ParseFile([]byte(data))
@@ -37,7 +44,7 @@ reviewers:
 options:
   no_parent_owners: true
 `)
-	if !reflect.DeepEqual(f.Approvers, []string{"Alice", "bob"}) {
+	if !reflect.DeepEqual(f.Approvers, []string{"Alice", userBob}) {
 		t.Fatalf("approvers: %#v", f.Approvers)
 	}
 	if !reflect.DeepEqual(f.Reviewers, []string{"Carol"}) {
@@ -56,7 +63,7 @@ aliases:
     - alice
     - bob
 `)
-	if !reflect.DeepEqual(a.Aliases["team-a"], []string{"alice", "bob"}) {
+	if !reflect.DeepEqual(a.Aliases["team-a"], []string{userAlice, userBob}) {
 		t.Fatalf("aliases: %#v", a.Aliases)
 	}
 }
@@ -103,7 +110,7 @@ func TestTreeAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := tree.Approvers("x.go")
-	want := []string{"alice", "bob", "charlie"}
+	want := []string{userAlice, userBob, "charlie"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got=%v want=%v", got, want)
 	}
@@ -123,12 +130,12 @@ func TestRoleFor(t *testing.T) {
 		user, path string
 		want       Role
 	}{
-		{"alice", "pkg/x.go", RoleApprover},
-		{"ALICE", "pkg/x.go", RoleApprover},
-		{"bob", "pkg/x.go", RoleReviewer},
-		{"bob", "x.go", RoleNone},
-		{"mallory", "pkg/x.go", RoleNone},
-		{"", "pkg/x.go", RoleNone},
+		{userAlice, fileX, RoleApprover},
+		{"ALICE", fileX, RoleApprover},
+		{userBob, fileX, RoleReviewer},
+		{userBob, "x.go", RoleNone},
+		{"mallory", fileX, RoleNone},
+		{"", fileX, RoleNone},
 	} {
 		if got := tree.RoleFor(tc.user, tc.path); got != tc.want {
 			t.Errorf("RoleFor(%q, %q)=%v want %v", tc.user, tc.path, got, tc.want)
@@ -173,9 +180,9 @@ func TestCleanDir(t *testing.T) {
 		".":      "",
 		"./":     "",
 		"/":      "",
-		"/a/b/":  "a/b",
-		"a\\b":   "a/b",
-		"./a/b":  "a/b",
+		"/a/b/":  pathAB,
+		"a\\b":   pathAB,
+		"./a/b":  pathAB,
 		"a/b/./": "a/b/.",
 	} {
 		if got := cleanDir(in); got != want {

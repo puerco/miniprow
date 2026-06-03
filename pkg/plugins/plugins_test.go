@@ -13,6 +13,8 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/config"
 )
 
+const pluginLGTM = "lgtm"
+
 type testPlugin struct {
 	name    string
 	types   []EventType
@@ -34,13 +36,13 @@ func TestRegisterAndNames(t *testing.T) {
 	t.Parallel()
 	r := NewRegistry()
 
-	if err := r.Register(&testPlugin{name: "lgtm"}); err != nil {
+	if err := r.Register(&testPlugin{name: pluginLGTM}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Register(&testPlugin{name: "approve"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Register(&testPlugin{name: "lgtm"}); err == nil {
+	if err := r.Register(&testPlugin{name: pluginLGTM}); err == nil {
 		t.Fatal("expected duplicate error")
 	}
 	if err := r.Register(nil); err == nil {
@@ -51,7 +53,7 @@ func TestRegisterAndNames(t *testing.T) {
 	}
 
 	got := r.Names()
-	want := []string{"lgtm", "approve"}
+	want := []string{pluginLGTM, "approve"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got=%v want=%v", got, want)
 	}

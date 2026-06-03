@@ -8,6 +8,11 @@ import (
 	"testing"
 )
 
+const (
+	cmdLGTM    = "lgtm"
+	cmdApprove = "approve"
+)
+
 func TestParse(t *testing.T) {
 	t.Parallel()
 
@@ -24,40 +29,40 @@ func TestParse(t *testing.T) {
 		{
 			name: "single lgtm",
 			in:   "/lgtm",
-			want: []Command{{Name: "lgtm", Line: 1}},
+			want: []Command{{Name: cmdLGTM, Line: 1}},
 		},
 		{
 			name: "lgtm with leading whitespace",
 			in:   "   /lgtm   ",
-			want: []Command{{Name: "lgtm", Line: 1}},
+			want: []Command{{Name: cmdLGTM, Line: 1}},
 		},
 		{
 			name: "cancel",
 			in:   "/lgtm cancel",
-			want: []Command{{Name: "lgtm", Cancel: true, Line: 1}},
+			want: []Command{{Name: cmdLGTM, Cancel: true, Line: 1}},
 		},
 		{
 			name: "cancel case-insensitive",
 			in:   "/approve CANCEL",
-			want: []Command{{Name: "approve", Cancel: true, Line: 1}},
+			want: []Command{{Name: cmdApprove, Cancel: true, Line: 1}},
 		},
 		{
 			name: "multiple commands",
 			in:   "/lgtm\nthanks!\n/approve",
 			want: []Command{
-				{Name: "lgtm", Line: 1},
-				{Name: "approve", Line: 3},
+				{Name: cmdLGTM, Line: 1},
+				{Name: cmdApprove, Line: 3},
 			},
 		},
 		{
 			name: "ignores quoted",
 			in:   "> /lgtm\n/approve",
-			want: []Command{{Name: "approve", Line: 2}},
+			want: []Command{{Name: cmdApprove, Line: 2}},
 		},
 		{
 			name: "only first token on line must be a slash",
 			in:   "nope /lgtm\n/approve",
-			want: []Command{{Name: "approve", Line: 2}},
+			want: []Command{{Name: cmdApprove, Line: 2}},
 		},
 		{
 			name: "args preserved",
@@ -72,7 +77,7 @@ func TestParse(t *testing.T) {
 			name: "args with cancel stripped",
 			in:   "/approve no-issue cancel",
 			want: []Command{{
-				Name:   "approve",
+				Name:   cmdApprove,
 				Args:   []string{"no-issue"},
 				Cancel: true,
 				Line:   1,
@@ -81,7 +86,7 @@ func TestParse(t *testing.T) {
 		{
 			name: "bare slash ignored",
 			in:   "/\n/lgtm",
-			want: []Command{{Name: "lgtm", Line: 2}},
+			want: []Command{{Name: cmdLGTM, Line: 2}},
 		},
 		{
 			name: "invalid name ignored",
@@ -99,14 +104,14 @@ func TestParse(t *testing.T) {
 		{
 			name: "name lowercased",
 			in:   "/LGTM",
-			want: []Command{{Name: "lgtm", Line: 1}},
+			want: []Command{{Name: cmdLGTM, Line: 1}},
 		},
 		{
 			name: "crlf line endings",
 			in:   "/lgtm\r\n/approve\r\n",
 			want: []Command{
-				{Name: "lgtm", Line: 1},
-				{Name: "approve", Line: 2},
+				{Name: cmdLGTM, Line: 1},
+				{Name: cmdApprove, Line: 2},
 			},
 		},
 	} {

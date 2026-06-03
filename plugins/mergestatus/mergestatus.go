@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -43,13 +44,29 @@ type Plugin struct {
 	factory  plugins.ClientFactory
 	registry *plugins.Registry
 
-	// mergeFailed tracks PRs where merge was attempted and failed, keyed
-	// by "owner/repo#number". The value is the SHA at the time of
-	// failure. We only retry when the SHA changes (new commits or label
-	// events produce a new check_suite with a different evaluation).
-	// A failure comment is posted once per attempt (per SHA change).
+	// mergeFailed tracks PRs where a merge was attempted and failed, keyed
+	// by "owner/repo#number". The value records the state fingerprint
+	// (SHA + sorted labels) at the time of failure plus an optional
+	// expiry. A deterministic rejection (merge conflict / not mergeable)
+	// has a zero expiry and blocks retries until the fingerprint changes.
+	// A retryable or external failure (e.g. a 403 from a missing App
+	// permission, 404, rate limit, 5xx) instead gets a bounded cooldown
+	// so the block self-heals once the external cause is fixed, without
+	// re-attempting (and re-commenting) on every webhook event.
 	mergeMu     sync.Mutex
-	mergeFailed map[string]string // key = "owner/repo#number", value = SHA at failure
+	mergeFailed map[string]failedMerge // key = "owner/repo#number"
+}
+
+// failedMerge records a prior failed merge attempt for a PR.
+type failedMerge struct {
+	// stateKey is the SHA + sorted label fingerprint at the time of the
+	// failure. When the PR's current fingerprint differs, the failure is
+	// stale and a fresh attempt is made.
+	stateKey string
+	// expiry, when non-zero, is the time after which the cached failure
+	// is ignored even if the fingerprint is unchanged. Zero means the
+	// failure is deterministic for this fingerprint and never expires.
+	expiry time.Time
 }
 
 // New returns a merge-status plugin.
@@ -57,7 +74,7 @@ func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
 	return &Plugin{
 		factory:     factory,
 		registry:    registry,
-		mergeFailed: map[string]string{},
+		mergeFailed: map[string]failedMerge{},
 	}
 }
 
@@ -387,54 +404,102 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		return fmt.Errorf("creating check run: %w", err)
 	}
 
-	// When the PR is ready, attempt to merge it. Only merge from
-	// check_suite/check_run events — these fire after label changes
-	// have settled, avoiding races where a label removal hasn't
-	// propagated yet (e.g. /override cancel + immediate evaluation).
-	// Only attempt merge from events where labels have settled.
-	// issue_comment events are when our own plugins are still modifying
-	// labels (e.g. /hold adding a label in the same dispatch cycle).
-	// pull_request labeled/unlabeled events fire AFTER the label change
-	// has propagated, making them safe for merge decisions.
-	canMerge := eventType != plugins.EventIssueComment
-	if conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge() {
-		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
-		// Build a state fingerprint from SHA + sorted label names so
-		// that any label change (hold, override, lgtm, approved) also
-		// triggers a fresh merge attempt on the same commit.
-		var labelNames []string
-		for l := range labels {
-			labelNames = append(labelNames, l)
-		}
-		slices.Sort(labelNames)
-		stateKey := sha + "|" + strings.Join(labelNames, ",")
-
-		p.mergeMu.Lock()
-		failedState := p.mergeFailed[key]
-		p.mergeMu.Unlock()
-
-		if failedState == stateKey {
-			log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
-		} else {
-			mergeErr := p.tryMerge(ctx, client, pr, cfg)
-			if mergeErr != nil {
-				log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
-				p.mergeMu.Lock()
-				p.mergeFailed[key] = stateKey
-				p.mergeMu.Unlock()
-				p.postMergeFailure(ctx, client, pr, mergeErr)
-			} else {
-				// Merge succeeded — clear failure state and notify.
-				p.mergeMu.Lock()
-				delete(p.mergeFailed, key)
-				p.mergeMu.Unlock()
-			}
-		}
-	}
+	p.reconcileMerge(ctx, eventType, client, pr, cfg, sha, conclusion, noCI, labels)
 	return nil
 }
 
+// reconcileMerge attempts the merge when the PR is ready, or clears any
+// stale cached failure when it has left the ready state.
+//
+// Merges are only acted on for events where labels have settled. We skip
+// issue_comment events — that is when our own plugins may still be
+// modifying labels in the same dispatch cycle (e.g. /hold adding a label).
+// pull_request labeled/unlabeled and check_suite/check_run events fire
+// AFTER the label change has propagated, making them safe for merge
+// decisions.
+func (p *Plugin) reconcileMerge(ctx context.Context, eventType plugins.EventType, client *github.Client, pr prRef, cfg *config.Config, sha, conclusion string, noCI bool, labels map[string]struct{}) {
+	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
+	canMerge := eventType != plugins.EventIssueComment
+	key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
+
+	switch {
+	case conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge():
+		p.attemptMerge(ctx, client, pr, cfg, sha, key, labels)
+	case conclusion != conclusionSuccess && canMerge:
+		// The PR left the ready state (a required label was removed or a
+		// check is now failing). Forget any cached merge failure so that
+		// returning to a ready state is treated as a fresh attempt — this
+		// makes removing and re-adding a required label (e.g. `lgtm`) work
+		// as an intuitive manual retry instead of replaying the same key.
+		p.mergeMu.Lock()
+		if _, ok := p.mergeFailed[key]; ok {
+			delete(p.mergeFailed, key)
+			log.InfoContext(ctx, "clearing cached merge failure: PR left ready state")
+		}
+		p.mergeMu.Unlock()
+	}
+}
+
+// attemptMerge merges the PR unless a still-valid cached failure for the
+// current state fingerprint blocks it, recording the outcome.
+func (p *Plugin) attemptMerge(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config, sha, key string, labels map[string]struct{}) {
+	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
+
+	// Build a state fingerprint from SHA + sorted label names so that any
+	// label change (hold, override, lgtm, approved) also triggers a fresh
+	// merge attempt on the same commit.
+	labelNames := make([]string, 0, len(labels))
+	for l := range labels {
+		labelNames = append(labelNames, l)
+	}
+	slices.Sort(labelNames)
+	stateKey := sha + "|" + strings.Join(labelNames, ",")
+
+	p.mergeMu.Lock()
+	prev, hadPrev := p.mergeFailed[key]
+	p.mergeMu.Unlock()
+
+	// A cached failure blocks a retry only while it applies to the current
+	// fingerprint and has not expired. Deterministic failures (zero expiry)
+	// block until the fingerprint changes; retryable or external failures
+	// expire after a cooldown so the block clears once the underlying cause
+	// is fixed.
+	if hadPrev && prev.stateKey == stateKey &&
+		(prev.expiry.IsZero() || time.Now().Before(prev.expiry)) {
+		log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
+		return
+	}
+
+	mergeErr := p.tryMerge(ctx, client, pr, cfg)
+	if mergeErr == nil {
+		// Merge succeeded — clear failure state.
+		p.mergeMu.Lock()
+		delete(p.mergeFailed, key)
+		p.mergeMu.Unlock()
+		return
+	}
+
+	log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
+	entry := failedMerge{stateKey: stateKey}
+	if !isDeterministicMergeRejection(mergeErr) {
+		// Retryable/external error (permissions, rate limit, 5xx, ...):
+		// don't block permanently — retry after a cooldown rather than on
+		// every event.
+		entry.expiry = time.Now().Add(mergeFailureCooldown)
+	}
+	p.mergeMu.Lock()
+	p.mergeFailed[key] = entry
+	p.mergeMu.Unlock()
+	p.postMergeFailure(ctx, client, pr, mergeErr)
+}
+
 const maxMergeRetries = 3
+
+// mergeFailureCooldown bounds how long a retryable/external merge failure
+// (permissions, rate limit, 5xx, ...) suppresses retries for an unchanged
+// PR fingerprint. It stops per-event hammering while still letting the
+// merge recover automatically once the cause is fixed.
+const mergeFailureCooldown = 5 * time.Minute
 
 func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
 	log := clog.FromContext(ctx)
@@ -471,7 +536,7 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		}
 		// 405 "Merge already in progress" means another attempt is
 		// already merging this PR — treat as success.
-		if strings.Contains(lastErr.Error(), "405") {
+		if httpStatusCode(lastErr) == http.StatusMethodNotAllowed {
 			log.InfoContext(ctx, "merge already in progress (405), treating as success")
 			return nil
 		}
@@ -486,32 +551,66 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 	return lastErr
 }
 
+// httpStatusCode returns the HTTP status code from a GitHub API error, or 0
+// if err is not (or does not wrap) a *github.ErrorResponse. Classification
+// must key off this rather than substring-matching err.Error(): the error
+// text embeds the request URL, whose host:port can contain digit sequences
+// like "500" (common with ephemeral ports on Windows), producing false
+// matches.
+func httpStatusCode(err error) int {
+	var ge *github.ErrorResponse
+	if errors.As(err, &ge) && ge.Response != nil {
+		return ge.Response.StatusCode
+	}
+	return 0
+}
+
 // isTransient returns true for errors that are worth retrying (server
 // errors, timeouts). Client errors (4xx) are permanent.
 func isTransient(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "500") ||
-		strings.Contains(s, "502") ||
-		strings.Contains(s, "503") ||
-		strings.Contains(s, "504") ||
-		strings.Contains(s, "timeout")
+	switch httpStatusCode(err) {
+	case http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	// Network-level failures (timeouts, resets) carry no HTTP status but
+	// are still worth a retry.
+	return strings.Contains(err.Error(), "timeout")
+}
+
+// isDeterministicMergeRejection reports whether err is a merge failure that
+// depends only on the PR's own state (its commits/mergeability) and so will
+// keep failing until that state changes. These are safe to cache until the
+// PR fingerprint (SHA + labels) changes:
+//
+//   - 405: the PR is not mergeable (conflicts, out of date, ...).
+//   - 409: a merge conflict on the head branch.
+//
+// Everything else — 403 (permissions / branch protection), 404, 429 (rate
+// limit), 5xx, network timeouts, unknown errors — is retryable or fixable
+// outside the PR, so it must NOT be cached as a permanent verdict.
+func isDeterministicMergeRejection(err error) bool {
+	switch httpStatusCode(err) {
+	case http.StatusMethodNotAllowed, http.StatusConflict:
+		return true
+	}
+	return false
 }
 
 func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
 	var msg string
-	errStr := mergeErr.Error()
-	switch {
-	case strings.Contains(errStr, "403"):
+	switch httpStatusCode(mergeErr) {
+	case http.StatusForbidden:
 		msg = "Merge failed: GitHub rejected the merge request (403). " +
 			"This usually means branch protection has `enforce_admins` enabled " +
 			"and a non-required check is failing. The `/override` label only " +
 			"affects miniprow's own check — GitHub's merge API independently " +
 			"enforces that all checks pass when `enforce_admins` is on.\n\n" +
 			"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
-	case strings.Contains(errStr, "405"):
+	case http.StatusMethodNotAllowed:
 		msg = "Merge failed: the PR is not in a mergeable state (405). " +
 			"This can happen if there are merge conflicts or the branch is out of date."
-	case strings.Contains(errStr, "409"):
+	case http.StatusConflict:
 		msg = "Merge failed: conflict (409). The head branch may have been modified. " +
 			"A new merge attempt will be made when the PR is updated."
 	default:

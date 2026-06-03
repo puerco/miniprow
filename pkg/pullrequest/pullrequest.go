@@ -20,6 +20,10 @@ import (
 // OWNERS-listed approver has /approve'd all changed files.
 const ApprovedLabel = "approved"
 
+// LGTMLabel is the label applied by the lgtm plugin once an OWNERS-listed
+// reviewer has /lgtm'd the pull request.
+const LGTMLabel = "lgtm"
+
 // OverrideLabel is the label applied by the override plugin to bypass
 // failing check runs.
 const OverrideLabel = "override/checks"
@@ -98,7 +102,7 @@ type Manager struct {
 // DefaultOptions are the default configuration for the manager
 var DefaultOptions = Options{
 	MergeMethod:    "merge",
-	RequiredLabels: []string{"lgtm", ApprovedLabel},
+	RequiredLabels: []string{LGTMLabel, ApprovedLabel},
 }
 
 // Options configure the pr manager

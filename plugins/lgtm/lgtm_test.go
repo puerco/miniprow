@@ -20,6 +20,8 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
 
+const userAlice = "alice"
+
 type stubTrees struct{ tree *owners.Tree }
 
 func (s *stubTrees) Tree(_ context.Context, _ int64, _, _ string) (*owners.Tree, error) {
@@ -183,10 +185,10 @@ func newEvent(author, commenter, body string) *plugins.Event {
 
 func TestLGTMAddsLabelForCollaborator(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
-	err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm"), config.Default())
+	err := p.Handle(context.Background(), newEvent("bob", userAlice, "/lgtm"), config.Default())
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -200,11 +202,11 @@ func TestLGTMAddsLabelForCollaborator(t *testing.T) {
 
 func TestLGTMCancelRemovesLabel(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	gh.labels[Label] = true
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
-	err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm cancel"), config.Default())
+	err := p.Handle(context.Background(), newEvent("bob", userAlice, "/lgtm cancel"), config.Default())
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -215,10 +217,10 @@ func TestLGTMCancelRemovesLabel(t *testing.T) {
 
 func TestLGTMRejectsSelfLGTM(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
-	err := p.Handle(context.Background(), newEvent("alice", "alice", "/lgtm"), config.Default())
+	err := p.Handle(context.Background(), newEvent(userAlice, userAlice, "/lgtm"), config.Default())
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -232,7 +234,7 @@ func TestLGTMRejectsSelfLGTM(t *testing.T) {
 
 func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	gh.changed = []string{"pkg/x.go"}
 
 	ownersFile, err := owners.ParseFile([]byte("reviewers: [alice]\n"))
@@ -248,7 +250,7 @@ func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.LGTM.AllowAuthor = true
-	if err := p.Handle(context.Background(), newEvent("alice", "alice", "/lgtm"), cfg); err != nil {
+	if err := p.Handle(context.Background(), newEvent(userAlice, userAlice, "/lgtm"), cfg); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	if !gh.labels[Label] {
@@ -258,7 +260,7 @@ func TestLGTMAllowsSelfWhenConfigured(t *testing.T) {
 
 func TestLGTMRejectsNonCollaborator(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
 	err := p.Handle(context.Background(), newEvent("bob", "mallory", "/lgtm"), config.Default())
@@ -275,10 +277,10 @@ func TestLGTMRejectsNonCollaborator(t *testing.T) {
 
 func TestLGTMIgnoresOtherCommands(t *testing.T) {
 	t.Parallel()
-	gh, srv := newGHServer(t, []string{"alice"})
+	gh, srv := newGHServer(t, []string{userAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
-	err := p.Handle(context.Background(), newEvent("bob", "alice", "/approve\njust looks good"), config.Default())
+	err := p.Handle(context.Background(), newEvent("bob", userAlice, "/approve\njust looks good"), config.Default())
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -289,10 +291,10 @@ func TestLGTMIgnoresOtherCommands(t *testing.T) {
 
 func TestLGTMIgnoresNonPRIssueComment(t *testing.T) {
 	t.Parallel()
-	_, srv := newGHServer(t, []string{"alice"})
+	_, srv := newGHServer(t, []string{userAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, nil)
 
-	ev := newEvent("bob", "alice", "/lgtm")
+	ev := newEvent("bob", userAlice, "/lgtm")
 	ev.IssueComment.Issue.PullRequestLinks = nil
 	if err := p.Handle(context.Background(), ev, config.Default()); err != nil {
 		t.Fatalf("Handle: %v", err)
@@ -314,7 +316,7 @@ func TestLGTMAllowsOWNERSReviewer(t *testing.T) {
 	}
 
 	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
-	if err := p.Handle(context.Background(), newEvent("bob", "alice", "/lgtm"), config.Default()); err != nil {
+	if err := p.Handle(context.Background(), newEvent("bob", userAlice, "/lgtm"), config.Default()); err != nil {
 		t.Fatal(err)
 	}
 	if !gh.labels[Label] {
