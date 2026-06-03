@@ -1,6 +1,6 @@
 module github.com/carabiner-dev/miniprow
 
-go 1.26.2
+go 1.26.3
 
 require (
 	github.com/chainguard-dev/clog v1.8.0
