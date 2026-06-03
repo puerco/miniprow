@@ -7,11 +7,14 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	papi "github.com/carabiner-dev/policy/api/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"sigs.k8s.io/yaml"
 )
 
@@ -32,7 +35,7 @@ const (
 )
 
 // Default plugin set applied when the config does not list plugins.
-var defaultPlugins = []string{labelLGTM, "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "assign", "help"}
+var defaultPlugins = []string{labelLGTM, "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "assign", "help", "policy"}
 
 // Default required labels applied when the config does not list any.
 var defaultRequiredLabels = []string{labelLGTM, labelApproved}
@@ -50,6 +53,55 @@ type Config struct {
 	Review             ReviewConfig   `json:"review,omitzero"`
 	Override           OverrideConfig `json:"override,omitzero"`
 	Merge              MergeConfig    `json:"merge,omitzero"`
+	Policy             PolicyConfig   `json:"policy,omitzero"`
+}
+
+// PolicyConfig configures the policy plugin, which evaluates AMPEL
+// policies against a PR's head commit and reports a check run per policy.
+type PolicyConfig struct {
+	// Enforce controls whether a failing policy blocks the merge. When
+	// true (the default), a policy that returns FAIL produces a failing
+	// check run. When false, the check run is reported as non-blocking
+	// (neutral) so the failure is visible but does not gate the merge.
+	Enforce *bool `json:"enforce,omitempty"`
+
+	// Repositories is the list of attestation repository definitions
+	// passed to the AMPEL collector. Each is an init string understood by
+	// the collector (e.g. "github+release://org/repo", "fs:path", ...)
+	// from which AMPEL reads the attestations used to evaluate policies.
+	Repositories []string `json:"repositories,omitempty"`
+
+	// Policies is the list of policies to evaluate on each PR. Each entry
+	// is an AMPEL policy.proto PolicyRef: an id used to name the check
+	// run, an optional version, an optional signing identity, and a
+	// location pointing at the policy source.
+	Policies []*papi.PolicyRef `json:"policies,omitempty"`
+}
+
+// UnmarshalJSON decodes a PolicyConfig. The Policies entries are AMPEL
+// protobuf messages (PolicyRef), so they are decoded with protojson
+// rather than encoding/json, which cannot handle the proto oneof fields
+// nested in the signer Identity and in-toto ResourceDescriptor types.
+func (p *PolicyConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Enforce      *bool             `json:"enforce,omitempty"`
+		Repositories []string          `json:"repositories,omitempty"`
+		Policies     []json.RawMessage `json:"policies,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("parsing policy config: %w", err)
+	}
+	p.Enforce = raw.Enforce
+	p.Repositories = raw.Repositories
+	p.Policies = make([]*papi.PolicyRef, 0, len(raw.Policies))
+	for i, rp := range raw.Policies {
+		ref := &papi.PolicyRef{}
+		if err := protojson.Unmarshal(rp, ref); err != nil {
+			return fmt.Errorf("parsing policy #%d: %w", i, err)
+		}
+		p.Policies = append(p.Policies, ref)
+	}
+	return nil
 }
 
 // LGTMConfig configures the lgtm plugin.
@@ -190,6 +242,33 @@ func (c *Config) Validate() error {
 			return errors.New("required_labels entries must be non-empty")
 		}
 	}
+	if err := c.Policy.validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validate reports errors in the policy configuration.
+func (p *PolicyConfig) validate() error {
+	seen := map[string]struct{}{}
+	for i, ref := range p.Policies {
+		id := strings.TrimSpace(ref.GetId())
+		if id == "" {
+			return fmt.Errorf("policy #%d: id must be non-empty", i)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("policy #%d: duplicate id %q", i, id)
+		}
+		seen[id] = struct{}{}
+		if strings.TrimSpace(ref.GetLocation().GetUri()) == "" {
+			return fmt.Errorf("policy %q: location.uri must be non-empty", id)
+		}
+	}
+	for _, r := range p.Repositories {
+		if strings.TrimSpace(r) == "" {
+			return errors.New("policy.repositories entries must be non-empty")
+		}
+	}
 	return nil
 }
 
@@ -222,6 +301,15 @@ func (c *Config) IsRequireCI() bool {
 // HasPlugin reports whether plugin p is enabled in the configuration.
 func (c *Config) HasPlugin(p string) bool {
 	return slices.Contains(c.Plugins, p)
+}
+
+// IsPolicyEnforce returns whether failing policies should block the merge.
+// Defaults to true.
+func (c *Config) IsPolicyEnforce() bool {
+	if c.Policy.Enforce == nil {
+		return true
+	}
+	return *c.Policy.Enforce
 }
 
 func (c *Config) applyDefaults() {
