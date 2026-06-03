@@ -413,8 +413,8 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	// pull_request labeled/unlabeled events fire AFTER the label change
 	// has propagated, making them safe for merge decisions.
 	canMerge := eventType != plugins.EventIssueComment
+	key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 	if conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge() {
-		key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
 		// Build a state fingerprint from SHA + sorted label names so
 		// that any label change (hold, override, lgtm, approved) also
 		// triggers a fresh merge attempt on the same commit.
@@ -461,6 +461,18 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 				p.mergeMu.Unlock()
 			}
 		}
+	} else if conclusion != conclusionSuccess && canMerge {
+		// The PR left the ready state (a required label was removed or a
+		// check is now failing). Forget any cached merge failure so that
+		// returning to a ready state is treated as a fresh attempt — this
+		// makes removing and re-adding a required label (e.g. `lgtm`) work
+		// as an intuitive manual retry instead of replaying the same key.
+		p.mergeMu.Lock()
+		if _, ok := p.mergeFailed[key]; ok {
+			delete(p.mergeFailed, key)
+			log.InfoContext(ctx, "clearing cached merge failure: PR left ready state")
+		}
+		p.mergeMu.Unlock()
 	}
 	return nil
 }
