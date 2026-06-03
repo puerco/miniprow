@@ -80,7 +80,7 @@ repo for org-wide defaults):
 
 ```yaml
 # All fields are optional — these are the defaults.
-plugins: [lgtm, approve, merge, stale-lgtm, merge-status, review, hold, override, assign, help]
+plugins: [lgtm, approve, merge, stale-lgtm, merge-status, review, hold, override, assign, help, policy]
 required_labels: [lgtm, approved]
 admins_are_approvers: true  # treat repo admins as OWNERS approvers
 
@@ -103,7 +103,48 @@ override:
 
 merge:
   method: merge  # merge | squash | rebase
+
+policy:
+  enforce: true              # when false, a failing policy does not block merge
+  repositories:              # AMPEL collector sources for attestations
+    - github+release://my-org/my-repo
+    - jsonl:attestations.jsonl
+  policies:                  # one check run per entry, named miniprow/policy/<id>
+    - id: slsa-provenance
+      location:
+        uri: git+https://github.com/my-org/policies@main#slsa.json
+    - id: sbom-present
+      version: 2
+      location:
+        uri: https://example.com/policies/sbom.json
 ```
+
+## AMPEL policies
+
+When the `policy` plugin is enabled and `.miniprow.yaml` lists policies,
+miniprow evaluates each policy against the PR's **head commit** using the
+embedded [AMPEL](https://github.com/carabiner-dev/ampel) verifier and
+posts a `miniprow/policy/<id>` check run per policy:
+
+- **PASS** → the check succeeds.
+- **FAIL** → the check fails, blocking the merge (add the check to branch
+  protection, or rely on the `miniprow` merge-status check which already
+  treats failing checks as blocking). When `policy.enforce: false`, the
+  failure is reported as a non-blocking *neutral* result instead.
+- **Evaluation error** (unreachable source, bad policy) → fails closed
+  when enforcing, neutral otherwise.
+
+Each entry under `policies` is an AMPEL
+[`PolicyRef`](https://github.com/carabiner-dev/policy/blob/main/proto/carabiner/policy/v1/policy.proto):
+an `id` (used to name the check), an optional `version` and `identity`,
+and a `location` whose `uri` points at the policy source (file, URL, or
+VCS locator). Attestations are read from the `repositories` collector
+sources.
+
+Policies are re-evaluated when the PR is opened, when new commits are
+pushed (the head SHA changes), when reopened, when a policy check is
+re-run from the GitHub UI, and when someone comments `/retest` (useful
+after publishing new attestations for an unchanged commit).
 
 ## OWNERS files
 
