@@ -43,13 +43,29 @@ type Plugin struct {
 	factory  plugins.ClientFactory
 	registry *plugins.Registry
 
-	// mergeFailed tracks PRs where merge was attempted and failed, keyed
-	// by "owner/repo#number". The value is the SHA at the time of
-	// failure. We only retry when the SHA changes (new commits or label
-	// events produce a new check_suite with a different evaluation).
-	// A failure comment is posted once per attempt (per SHA change).
+	// mergeFailed tracks PRs where a merge was attempted and failed, keyed
+	// by "owner/repo#number". The value records the state fingerprint
+	// (SHA + sorted labels) at the time of failure plus an optional
+	// expiry. A deterministic rejection (merge conflict / not mergeable)
+	// has a zero expiry and blocks retries until the fingerprint changes.
+	// A retryable or external failure (e.g. a 403 from a missing App
+	// permission, 404, rate limit, 5xx) instead gets a bounded cooldown
+	// so the block self-heals once the external cause is fixed, without
+	// re-attempting (and re-commenting) on every webhook event.
 	mergeMu     sync.Mutex
-	mergeFailed map[string]string // key = "owner/repo#number", value = SHA at failure
+	mergeFailed map[string]failedMerge // key = "owner/repo#number"
+}
+
+// failedMerge records a prior failed merge attempt for a PR.
+type failedMerge struct {
+	// stateKey is the SHA + sorted label fingerprint at the time of the
+	// failure. When the PR's current fingerprint differs, the failure is
+	// stale and a fresh attempt is made.
+	stateKey string
+	// expiry, when non-zero, is the time after which the cached failure
+	// is ignored even if the fingerprint is unchanged. Zero means the
+	// failure is deterministic for this fingerprint and never expires.
+	expiry time.Time
 }
 
 // New returns a merge-status plugin.
@@ -57,7 +73,7 @@ func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
 	return &Plugin{
 		factory:     factory,
 		registry:    registry,
-		mergeFailed: map[string]string{},
+		mergeFailed: map[string]failedMerge{},
 	}
 }
 
@@ -410,17 +426,32 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		stateKey := sha + "|" + strings.Join(labelNames, ",")
 
 		p.mergeMu.Lock()
-		failedState := p.mergeFailed[key]
+		prev, hadPrev := p.mergeFailed[key]
 		p.mergeMu.Unlock()
 
-		if failedState == stateKey {
+		// A cached failure blocks a retry only while it applies to the
+		// current fingerprint and has not expired. Deterministic failures
+		// (zero expiry) block until the fingerprint changes; retryable or
+		// external failures expire after a cooldown so the block clears
+		// once the underlying cause is fixed.
+		blocked := hadPrev && prev.stateKey == stateKey &&
+			(prev.expiry.IsZero() || time.Now().Before(prev.expiry))
+
+		if blocked {
 			log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
 		} else {
 			mergeErr := p.tryMerge(ctx, client, pr, cfg)
 			if mergeErr != nil {
 				log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
+				entry := failedMerge{stateKey: stateKey}
+				if !isDeterministicMergeRejection(mergeErr) {
+					// Retryable/external error (permissions, rate limit,
+					// 5xx, ...): don't block permanently — retry after a
+					// cooldown rather than on every event.
+					entry.expiry = time.Now().Add(mergeFailureCooldown)
+				}
 				p.mergeMu.Lock()
-				p.mergeFailed[key] = stateKey
+				p.mergeFailed[key] = entry
 				p.mergeMu.Unlock()
 				p.postMergeFailure(ctx, client, pr, mergeErr)
 			} else {
@@ -435,6 +466,12 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 }
 
 const maxMergeRetries = 3
+
+// mergeFailureCooldown bounds how long a retryable/external merge failure
+// (permissions, rate limit, 5xx, ...) suppresses retries for an unchanged
+// PR fingerprint. It stops per-event hammering while still letting the
+// merge recover automatically once the cause is fixed.
+const mergeFailureCooldown = 5 * time.Minute
 
 func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config) error {
 	log := clog.FromContext(ctx)
@@ -495,6 +532,22 @@ func isTransient(err error) bool {
 		strings.Contains(s, "503") ||
 		strings.Contains(s, "504") ||
 		strings.Contains(s, "timeout")
+}
+
+// isDeterministicMergeRejection reports whether err is a merge failure that
+// depends only on the PR's own state (its commits/mergeability) and so will
+// keep failing until that state changes. These are safe to cache until the
+// PR fingerprint (SHA + labels) changes:
+//
+//   - 405: the PR is not mergeable (conflicts, out of date, ...).
+//   - 409: a merge conflict on the head branch.
+//
+// Everything else — 403 (permissions / branch protection), 404, 429 (rate
+// limit), 5xx, network timeouts, unknown errors — is retryable or fixable
+// outside the PR, so it must NOT be cached as a permanent verdict.
+func isDeterministicMergeRejection(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "405") || strings.Contains(s, "409")
 }
 
 func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
