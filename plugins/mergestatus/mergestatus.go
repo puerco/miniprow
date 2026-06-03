@@ -403,65 +403,28 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		return fmt.Errorf("creating check run: %w", err)
 	}
 
-	// When the PR is ready, attempt to merge it. Only merge from
-	// check_suite/check_run events — these fire after label changes
-	// have settled, avoiding races where a label removal hasn't
-	// propagated yet (e.g. /override cancel + immediate evaluation).
-	// Only attempt merge from events where labels have settled.
-	// issue_comment events are when our own plugins are still modifying
-	// labels (e.g. /hold adding a label in the same dispatch cycle).
-	// pull_request labeled/unlabeled events fire AFTER the label change
-	// has propagated, making them safe for merge decisions.
+	p.reconcileMerge(ctx, eventType, client, pr, cfg, sha, conclusion, noCI, labels)
+	return nil
+}
+
+// reconcileMerge attempts the merge when the PR is ready, or clears any
+// stale cached failure when it has left the ready state.
+//
+// Merges are only acted on for events where labels have settled. We skip
+// issue_comment events — that is when our own plugins may still be
+// modifying labels in the same dispatch cycle (e.g. /hold adding a label).
+// pull_request labeled/unlabeled and check_suite/check_run events fire
+// AFTER the label change has propagated, making them safe for merge
+// decisions.
+func (p *Plugin) reconcileMerge(ctx context.Context, eventType plugins.EventType, client *github.Client, pr prRef, cfg *config.Config, sha, conclusion string, noCI bool, labels map[string]struct{}) {
+	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
 	canMerge := eventType != plugins.EventIssueComment
 	key := fmt.Sprintf("%s/%s#%d", pr.owner, pr.repo, pr.number)
-	if conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge() {
-		// Build a state fingerprint from SHA + sorted label names so
-		// that any label change (hold, override, lgtm, approved) also
-		// triggers a fresh merge attempt on the same commit.
-		var labelNames []string
-		for l := range labels {
-			labelNames = append(labelNames, l)
-		}
-		slices.Sort(labelNames)
-		stateKey := sha + "|" + strings.Join(labelNames, ",")
 
-		p.mergeMu.Lock()
-		prev, hadPrev := p.mergeFailed[key]
-		p.mergeMu.Unlock()
-
-		// A cached failure blocks a retry only while it applies to the
-		// current fingerprint and has not expired. Deterministic failures
-		// (zero expiry) block until the fingerprint changes; retryable or
-		// external failures expire after a cooldown so the block clears
-		// once the underlying cause is fixed.
-		blocked := hadPrev && prev.stateKey == stateKey &&
-			(prev.expiry.IsZero() || time.Now().Before(prev.expiry))
-
-		if blocked {
-			log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
-		} else {
-			mergeErr := p.tryMerge(ctx, client, pr, cfg)
-			if mergeErr != nil {
-				log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
-				entry := failedMerge{stateKey: stateKey}
-				if !isDeterministicMergeRejection(mergeErr) {
-					// Retryable/external error (permissions, rate limit,
-					// 5xx, ...): don't block permanently — retry after a
-					// cooldown rather than on every event.
-					entry.expiry = time.Now().Add(mergeFailureCooldown)
-				}
-				p.mergeMu.Lock()
-				p.mergeFailed[key] = entry
-				p.mergeMu.Unlock()
-				p.postMergeFailure(ctx, client, pr, mergeErr)
-			} else {
-				// Merge succeeded — clear failure state and notify.
-				p.mergeMu.Lock()
-				delete(p.mergeFailed, key)
-				p.mergeMu.Unlock()
-			}
-		}
-	} else if conclusion != conclusionSuccess && canMerge {
+	switch {
+	case conclusion == conclusionSuccess && canMerge && !noCI && cfg.IsAutoMerge():
+		p.attemptMerge(ctx, client, pr, cfg, sha, key, labels)
+	case conclusion != conclusionSuccess && canMerge:
 		// The PR left the ready state (a required label was removed or a
 		// check is now failing). Forget any cached merge failure so that
 		// returning to a ready state is treated as a fresh attempt — this
@@ -474,7 +437,59 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		}
 		p.mergeMu.Unlock()
 	}
-	return nil
+}
+
+// attemptMerge merges the PR unless a still-valid cached failure for the
+// current state fingerprint blocks it, recording the outcome.
+func (p *Plugin) attemptMerge(ctx context.Context, client *github.Client, pr prRef, cfg *config.Config, sha, key string, labels map[string]struct{}) {
+	log := clog.FromContext(ctx).With("repo", pr.owner+"/"+pr.repo, "pr", pr.number)
+
+	// Build a state fingerprint from SHA + sorted label names so that any
+	// label change (hold, override, lgtm, approved) also triggers a fresh
+	// merge attempt on the same commit.
+	labelNames := make([]string, 0, len(labels))
+	for l := range labels {
+		labelNames = append(labelNames, l)
+	}
+	slices.Sort(labelNames)
+	stateKey := sha + "|" + strings.Join(labelNames, ",")
+
+	p.mergeMu.Lock()
+	prev, hadPrev := p.mergeFailed[key]
+	p.mergeMu.Unlock()
+
+	// A cached failure blocks a retry only while it applies to the current
+	// fingerprint and has not expired. Deterministic failures (zero expiry)
+	// block until the fingerprint changes; retryable or external failures
+	// expire after a cooldown so the block clears once the underlying cause
+	// is fixed.
+	if hadPrev && prev.stateKey == stateKey &&
+		(prev.expiry.IsZero() || time.Now().Before(prev.expiry)) {
+		log.InfoContext(ctx, "skipping merge: already failed for this state", "sha", sha[:min(len(sha), 8)])
+		return
+	}
+
+	mergeErr := p.tryMerge(ctx, client, pr, cfg)
+	if mergeErr == nil {
+		// Merge succeeded — clear failure state.
+		p.mergeMu.Lock()
+		delete(p.mergeFailed, key)
+		p.mergeMu.Unlock()
+		return
+	}
+
+	log.ErrorContext(ctx, "merge attempt failed", "err", mergeErr)
+	entry := failedMerge{stateKey: stateKey}
+	if !isDeterministicMergeRejection(mergeErr) {
+		// Retryable/external error (permissions, rate limit, 5xx, ...):
+		// don't block permanently — retry after a cooldown rather than on
+		// every event.
+		entry.expiry = time.Now().Add(mergeFailureCooldown)
+	}
+	p.mergeMu.Lock()
+	p.mergeFailed[key] = entry
+	p.mergeMu.Unlock()
+	p.postMergeFailure(ctx, client, pr, mergeErr)
 }
 
 const maxMergeRetries = 3

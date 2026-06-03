@@ -93,7 +93,7 @@ func completed(status string) *github.CheckRun {
 func TestConditionsPassRequiresAllLabels(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t)
-	gh.labels = []string{"lgtm"}
+	gh.labels = []string{LGTMLabel}
 	m, err := NewManager(WithClient(newClient(t, srv.URL)))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestApproversPassChecksApprovedLabel(t *testing.T) {
 func TestMergeIfReadyHappyPath(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t)
-	gh.labels = []string{"lgtm", ApprovedLabel}
+	gh.labels = []string{LGTMLabel, ApprovedLabel}
 	gh.checks = []*github.CheckRun{completed("success")}
 	m, err := NewManager(WithClient(newClient(t, srv.URL)))
 	if err != nil {
@@ -163,7 +163,7 @@ func TestMergeIfReadyHappyPath(t *testing.T) {
 func TestMergeIfReadySkipsWhenMissingLabel(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t)
-	gh.labels = []string{"lgtm"} // missing approved
+	gh.labels = []string{LGTMLabel} // missing approved
 	gh.checks = []*github.CheckRun{completed("success")}
 	m, err := NewManager(WithClient(newClient(t, srv.URL)))
 	if err != nil {

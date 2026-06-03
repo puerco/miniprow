@@ -20,6 +20,8 @@ import (
 	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
 
+const ownersAlice = "approvers: [alice]\n"
+
 type ghServer struct {
 	mu       sync.Mutex
 	files    []string
@@ -153,7 +155,7 @@ func newEvent(author, commenter, body string) *plugins.Event {
 func TestApproveHappyPath(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"pkg/a.go", "pkg/b.go"})
-	tree := mustTree(t, map[string]string{"": "approvers: [alice]\n"})
+	tree := mustTree(t, map[string]string{"": ownersAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
 
 	if err := p.Handle(context.Background(), newEvent("bob", "alice", "/approve"), config.Default()); err != nil {
@@ -171,7 +173,7 @@ func TestApproveCancel(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"a.go"})
 	gh.labels[Label] = true
-	tree := mustTree(t, map[string]string{"": "approvers: [alice]\n"})
+	tree := mustTree(t, map[string]string{"": ownersAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
 
 	if err := p.Handle(context.Background(), newEvent("bob", "alice", "/approve cancel"), config.Default()); err != nil {
@@ -185,7 +187,7 @@ func TestApproveCancel(t *testing.T) {
 func TestApproveRejectsSelfApprove(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"a.go"})
-	tree := mustTree(t, map[string]string{"": "approvers: [alice]\n"})
+	tree := mustTree(t, map[string]string{"": ownersAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
 
 	if err := p.Handle(context.Background(), newEvent("alice", "alice", "/approve"), config.Default()); err != nil {
@@ -202,7 +204,7 @@ func TestApproveRejectsSelfApprove(t *testing.T) {
 func TestApproveRejectsNonApprover(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t, []string{"pkg/a.go"})
-	tree := mustTree(t, map[string]string{"": "approvers: [alice]\n"})
+	tree := mustTree(t, map[string]string{"": ownersAlice})
 	p := New(&stubFactory{baseURL: srv.URL}, &stubTrees{tree: tree})
 
 	if err := p.Handle(context.Background(), newEvent("bob", "mallory", "/approve"), config.Default()); err != nil {

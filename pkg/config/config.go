@@ -25,11 +25,17 @@ const (
 	MergeMethodRebase = "rebase"
 )
 
+// Label name values reused across default configurations.
+const (
+	labelLGTM     = "lgtm"
+	labelApproved = "approved"
+)
+
 // Default plugin set applied when the config does not list plugins.
-var defaultPlugins = []string{"lgtm", "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "assign", "help"}
+var defaultPlugins = []string{labelLGTM, "approve", "merge", "stale-lgtm", "merge-status", "review", "hold", "override", "assign", "help"}
 
 // Default required labels applied when the config does not list any.
-var defaultRequiredLabels = []string{"lgtm", "approved"}
+var defaultRequiredLabels = []string{labelLGTM, labelApproved}
 
 // Config is the parsed `.miniprow.yaml` contents with defaults applied.
 type Config struct {
@@ -230,10 +236,10 @@ func (c *Config) applyDefaults() {
 		c.AdminsAreApprovers = &t
 	}
 	if c.Review.ApproverLabels == nil {
-		c.Review.ApproverLabels = []string{"lgtm", "approved"}
+		c.Review.ApproverLabels = []string{labelLGTM, labelApproved}
 	}
 	if c.Review.ReviewerLabels == nil {
-		c.Review.ReviewerLabels = []string{"lgtm"}
+		c.Review.ReviewerLabels = []string{labelLGTM}
 	}
 	if c.Merge.Method == "" {
 		c.Merge.Method = MergeMethodMerge

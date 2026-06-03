@@ -39,11 +39,11 @@ merge:
 	}
 	trueVal := true
 	want := &Config{
-		Plugins:            []string{"lgtm"},
-		RequiredLabels:     []string{"lgtm"},
+		Plugins:            []string{labelLGTM},
+		RequiredLabels:     []string{labelLGTM},
 		AdminsAreApprovers: &trueVal,
 		LGTM:               LGTMConfig{AllowAuthor: true},
-		Review:             ReviewConfig{ApproverLabels: []string{"lgtm", "approved"}, ReviewerLabels: []string{"lgtm"}},
+		Review:             ReviewConfig{ApproverLabels: []string{labelLGTM, labelApproved}, ReviewerLabels: []string{labelLGTM}},
 		Merge:              MergeConfig{Method: MergeMethodSquash, AutoMerge: &trueVal, RequireCI: &trueVal},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -91,7 +91,7 @@ func TestHasPlugin(t *testing.T) {
 	t.Parallel()
 
 	c := Default()
-	if !c.HasPlugin("lgtm") {
+	if !c.HasPlugin(labelLGTM) {
 		t.Fatal("expected lgtm in defaults")
 	}
 	if c.HasPlugin("does-not-exist") {

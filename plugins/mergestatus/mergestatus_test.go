@@ -25,6 +25,8 @@ const (
 	testPR    = 7
 	testSHA   = "deadbeefcafe"
 	testKey   = "owner/repo#7"
+	lblLGTM   = "lgtm"
+	lblApprvd = "approved"
 	// stateKey produced for {lgtm, approved}: SHA + "|" + sorted, lowercased.
 	readyStateKey = testSHA + "|approved,lgtm"
 )
@@ -45,7 +47,7 @@ type fakeGH struct {
 
 func newFakeGH(t *testing.T) (*fakeGH, *github.Client) {
 	t.Helper()
-	f := &fakeGH{t: t, labels: []string{"lgtm", "approved"}, hasCI: true, mergeCode: http.StatusOK}
+	f := &fakeGH{t: t, labels: []string{lblLGTM, lblApprvd}, hasCI: true, mergeCode: http.StatusOK}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 
@@ -247,7 +249,7 @@ func TestUpdateStatus_ClearOnLeavingReady(t *testing.T) {
 	// Remove a required label -> conclusion is no longer success -> the
 	// cached failure must be evicted (and no merge attempted).
 	before := f.merges()
-	f.set(func(g *fakeGH) { g.labels = []string{"approved"} })
+	f.set(func(g *fakeGH) { g.labels = []string{lblApprvd} })
 	runStatus(t, p, gc, plugins.EventPullRequest)
 	if _, ok := cacheEntry(t, p); ok {
 		t.Fatal("cached failure should be cleared when the PR leaves the ready state")
@@ -257,7 +259,7 @@ func TestUpdateStatus_ClearOnLeavingReady(t *testing.T) {
 	}
 
 	// Restore the label and let the merge succeed -> fresh attempt merges.
-	f.set(func(g *fakeGH) { g.labels = []string{"lgtm", "approved"}; g.mergeCode = http.StatusOK })
+	f.set(func(g *fakeGH) { g.labels = []string{lblLGTM, lblApprvd}; g.mergeCode = http.StatusOK })
 	runStatus(t, p, gc, plugins.EventPullRequest)
 	if got := f.merges(); got != before+1 {
 		t.Fatalf("expected a fresh merge attempt after returning to ready: calls = %d, want %d", got, before+1)
@@ -281,7 +283,7 @@ func TestUpdateStatus_IssueCommentDoesNotClear(t *testing.T) {
 	}
 
 	// Not ready + issue_comment -> must leave the cache untouched.
-	f.set(func(g *fakeGH) { g.labels = []string{"approved"} })
+	f.set(func(g *fakeGH) { g.labels = []string{lblApprvd} })
 	runStatus(t, p, gc, plugins.EventIssueComment)
 	if _, ok := cacheEntry(t, p); !ok {
 		t.Fatal("issue_comment must not clear the cached failure")
@@ -304,12 +306,12 @@ func TestIsDeterministicMergeRejection(t *testing.T) {
 	cases["PUT .../merge: 405 not mergeable []"] = true
 
 	for msg, want := range cases {
-		if got := isDeterministicMergeRejection(errString(msg)); got != want {
+		if got := isDeterministicMergeRejection(stringError(msg)); got != want {
 			t.Errorf("isDeterministicMergeRejection(%q) = %v, want %v", msg, got, want)
 		}
 	}
 }
 
-type errString string
+type stringError string
 
-func (e errString) Error() string { return string(e) }
+func (e stringError) Error() string { return string(e) }
