@@ -1,0 +1,14 @@
+{
+    "id": "fail-policy",
+    "meta": {
+        "description": "Policy whose tenet always fails",
+        "assertMode": "AND"
+    },
+    "tenets": [
+        {
+            "id": "always-false",
+            "title": "A tenet that always fails",
+            "code": "false"
+        }
+    ]
+}

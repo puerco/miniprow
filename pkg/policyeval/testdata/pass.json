@@ -1,0 +1,14 @@
+{
+    "id": "pass-policy",
+    "meta": {
+        "description": "Policy whose tenets always pass without attestations",
+        "assertMode": "AND"
+    },
+    "tenets": [
+        {
+            "id": "always-true",
+            "title": "A tenet that always passes",
+            "code": "true"
+        }
+    ]
+}
