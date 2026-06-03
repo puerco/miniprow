@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -535,7 +536,7 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		}
 		// 405 "Merge already in progress" means another attempt is
 		// already merging this PR — treat as success.
-		if strings.Contains(lastErr.Error(), "405") {
+		if httpStatusCode(lastErr) == http.StatusMethodNotAllowed {
 			log.InfoContext(ctx, "merge already in progress (405), treating as success")
 			return nil
 		}
@@ -550,15 +551,31 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 	return lastErr
 }
 
+// httpStatusCode returns the HTTP status code from a GitHub API error, or 0
+// if err is not (or does not wrap) a *github.ErrorResponse. Classification
+// must key off this rather than substring-matching err.Error(): the error
+// text embeds the request URL, whose host:port can contain digit sequences
+// like "500" (common with ephemeral ports on Windows), producing false
+// matches.
+func httpStatusCode(err error) int {
+	var ge *github.ErrorResponse
+	if errors.As(err, &ge) && ge.Response != nil {
+		return ge.Response.StatusCode
+	}
+	return 0
+}
+
 // isTransient returns true for errors that are worth retrying (server
 // errors, timeouts). Client errors (4xx) are permanent.
 func isTransient(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "500") ||
-		strings.Contains(s, "502") ||
-		strings.Contains(s, "503") ||
-		strings.Contains(s, "504") ||
-		strings.Contains(s, "timeout")
+	switch httpStatusCode(err) {
+	case http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	// Network-level failures (timeouts, resets) carry no HTTP status but
+	// are still worth a retry.
+	return strings.Contains(err.Error(), "timeout")
 }
 
 // isDeterministicMergeRejection reports whether err is a merge failure that
@@ -573,25 +590,27 @@ func isTransient(err error) bool {
 // limit), 5xx, network timeouts, unknown errors — is retryable or fixable
 // outside the PR, so it must NOT be cached as a permanent verdict.
 func isDeterministicMergeRejection(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "405") || strings.Contains(s, "409")
+	switch httpStatusCode(err) {
+	case http.StatusMethodNotAllowed, http.StatusConflict:
+		return true
+	}
+	return false
 }
 
 func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
 	var msg string
-	errStr := mergeErr.Error()
-	switch {
-	case strings.Contains(errStr, "403"):
+	switch httpStatusCode(mergeErr) {
+	case http.StatusForbidden:
 		msg = "Merge failed: GitHub rejected the merge request (403). " +
 			"This usually means branch protection has `enforce_admins` enabled " +
 			"and a non-required check is failing. The `/override` label only " +
 			"affects miniprow's own check — GitHub's merge API independently " +
 			"enforces that all checks pass when `enforce_admins` is on.\n\n" +
 			"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
-	case strings.Contains(errStr, "405"):
+	case http.StatusMethodNotAllowed:
 		msg = "Merge failed: the PR is not in a mergeable state (405). " +
 			"This can happen if there are merge conflicts or the branch is out of date."
-	case strings.Contains(errStr, "409"):
+	case http.StatusConflict:
 		msg = "Merge failed: conflict (409). The head branch may have been modified. " +
 			"A new merge attempt will be made when the PR is updated."
 	default:

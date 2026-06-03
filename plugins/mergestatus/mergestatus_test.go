@@ -6,6 +6,8 @@ package mergestatus
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -292,26 +294,34 @@ func TestUpdateStatus_IssueCommentDoesNotClear(t *testing.T) {
 
 func TestIsDeterministicMergeRejection(t *testing.T) {
 	t.Parallel()
-	cases := map[string]bool{
-		"PUT .../merge: 405 not mergeable []":                false, // intercepted as success upstream, but classifier-wise still deterministic
-		"PUT .../merge: 409 conflict []":                     true,
-		"PUT .../merge: 403 Resource not accessible by ...":  false,
-		"PUT .../merge: 404 Not Found []":                    false,
-		"PUT .../merge: 429 too many requests []":            false,
-		"PUT .../merge: 500 internal server error []":        false,
-		"Post .../merge: net/http: request canceled timeout": false,
+	cases := map[int]bool{
+		http.StatusMethodNotAllowed:    true,  // 405 not mergeable
+		http.StatusConflict:            true,  // 409 conflict
+		http.StatusForbidden:           false, // 403 permissions
+		http.StatusNotFound:            false, // 404
+		http.StatusTooManyRequests:     false, // 429 rate limit
+		http.StatusInternalServerError: false, // 500
 	}
-	// 405 is deterministic by classification even though tryMerge treats it
-	// as success before reaching the cache; assert the classifier directly.
-	cases["PUT .../merge: 405 not mergeable []"] = true
-
-	for msg, want := range cases {
-		if got := isDeterministicMergeRejection(stringError(msg)); got != want {
-			t.Errorf("isDeterministicMergeRejection(%q) = %v, want %v", msg, got, want)
+	for code, want := range cases {
+		// Wrap like tryMerge does, to prove errors.As unwraps correctly.
+		err := fmt.Errorf("merging pull request: %w", ghErr(code))
+		if got := isDeterministicMergeRejection(err); got != want {
+			t.Errorf("isDeterministicMergeRejection(%d) = %v, want %v", code, got, want)
 		}
+	}
+	// A non-GitHub error (e.g. a network timeout) has no HTTP status and is
+	// therefore not a deterministic rejection.
+	if isDeterministicMergeRejection(errors.New("dial tcp: i/o timeout")) {
+		t.Error("a network timeout must not be classified as deterministic")
 	}
 }
 
-type stringError string
-
-func (e stringError) Error() string { return string(e) }
+// ghErr builds a *github.ErrorResponse carrying the given HTTP status, the
+// way go-github surfaces a non-2xx API response — letting tests exercise
+// classification by status code rather than by error text.
+func ghErr(code int) *github.ErrorResponse {
+	return &github.ErrorResponse{
+		Response: &http.Response{StatusCode: code},
+		Message:  http.StatusText(code),
+	}
+}
