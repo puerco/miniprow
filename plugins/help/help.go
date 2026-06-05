@@ -50,6 +50,7 @@ func (*Plugin) Help() string {
 **Commands:**
 - ` + "`/help`" + ` — lists all available commands
 - ` + "`/help <plugin>`" + ` — shows help for a specific plugin
+- ` + "`/<command> help`" + ` — same as ` + "`/help <command>`" + `
 - ` + "`/help repo-setup`" + ` — checks if the repo is configured correctly for miniprow`
 }
 
@@ -126,6 +127,7 @@ func (p *Plugin) generalHelp(cfg *config.Config) string {
 	b.WriteString("| `/unassign @user` | Remove assignees |\n")
 	b.WriteString("| `/help` | Show this help |\n")
 	b.WriteString("| `/help <plugin>` | Show help for a specific plugin |\n")
+	b.WriteString("| `/<command> help` | Same: `/lgtm help` shows the lgtm help |\n")
 	b.WriteString("| `/help repo-setup` | Check repository configuration |\n")
 	b.WriteString("\n**Enabled plugins:** ")
 	b.WriteString(strings.Join(cfg.Plugins, ", "))
@@ -135,7 +137,18 @@ func (p *Plugin) generalHelp(cfg *config.Config) string {
 	return b.String()
 }
 
+// commandAliases maps command names to the plugin that implements them
+// when the two differ, so "/unassign help" and "/help unassign" find
+// the right plugin.
+var commandAliases = map[string]string{
+	"unassign": "assign",
+	"retest":   "policy",
+}
+
 func (p *Plugin) pluginHelp(topic string) string {
+	if alias, ok := commandAliases[topic]; ok {
+		topic = alias
+	}
 	plugin := p.registry.Get(topic)
 	if plugin == nil {
 		return fmt.Sprintf("Unknown plugin %q. Use `/help` to see available plugins.", topic)

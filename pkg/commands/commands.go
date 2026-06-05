@@ -8,14 +8,21 @@
 //	/name [arg1 arg2 ...]
 //
 // A trailing "cancel" argument is recognised as a distinct cancellation
-// of the command (e.g. "/lgtm cancel"). The parser does no GitHub API calls
-// and makes no authorisation decisions.
+// of the command (e.g. "/lgtm cancel"). A sole "help" argument is
+// normalised to the help command (e.g. "/lgtm help" parses as
+// "/help lgtm") so that asking how to use a command never executes it.
+// The parser does no GitHub API calls and makes no authorisation
+// decisions.
 package commands
 
 import (
 	"bufio"
 	"strings"
 )
+
+// helpCommand is the name of the help command, the target of the
+// "/<name> help" normalisation.
+const helpCommand = "help"
 
 // Command is a single slash command parsed from a comment.
 type Command struct {
@@ -82,8 +89,16 @@ func Parse(body string) []Command {
 			args = nil
 		}
 
+		// Normalise "/<name> help" to "/help <name>" so plugins never
+		// act on a command whose author was asking how to use it.
+		name = strings.ToLower(name)
+		if name != helpCommand && !cancel && len(args) == 1 && strings.EqualFold(args[0], helpCommand) {
+			args = []string{name}
+			name = helpCommand
+		}
+
 		out = append(out, Command{
-			Name:   strings.ToLower(name),
+			Name:   name,
 			Args:   args,
 			Cancel: cancel,
 			Line:   line,

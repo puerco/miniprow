@@ -4,9 +4,62 @@
 package help
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/carabiner-dev/miniprow/pkg/config"
+	"github.com/carabiner-dev/miniprow/pkg/plugins"
 )
+
+const (
+	stubAssign     = "assign"
+	stubAssignHelp = "assign plugin help"
+)
+
+// stubPlugin is a minimal Plugin + HelpProvider for registry tests.
+type stubPlugin struct {
+	name string
+	help string
+}
+
+func (s *stubPlugin) Name() string { return s.name }
+
+func (*stubPlugin) Handles(plugins.EventType) bool { return false }
+
+func (s *stubPlugin) Help() string { return s.help }
+
+func (*stubPlugin) Handle(context.Context, *plugins.Event, *config.Config) error {
+	return nil
+}
+
+func TestPluginHelpResolvesCommandAliases(t *testing.T) {
+	t.Parallel()
+
+	reg := plugins.NewRegistry()
+	for _, s := range []*stubPlugin{
+		{name: stubAssign, help: stubAssignHelp},
+		{name: "policy", help: "policy plugin help"},
+	} {
+		if err := reg.Register(s); err != nil {
+			t.Fatalf("register %s: %v", s.name, err)
+		}
+	}
+	p := New(nil, reg, "")
+
+	for topic, want := range map[string]string{
+		stubAssign: stubAssignHelp,
+		"unassign": stubAssignHelp,
+		"retest":   "policy plugin help",
+	} {
+		if got := p.pluginHelp(topic); got != want {
+			t.Errorf("pluginHelp(%q) = %q, want %q", topic, got, want)
+		}
+	}
+	if got := p.pluginHelp("nope"); !strings.Contains(got, "Unknown plugin") {
+		t.Errorf("pluginHelp(nope) should report unknown plugin, got %q", got)
+	}
+}
 
 func TestProtectionSetupCmdPinsAppID(t *testing.T) {
 	t.Parallel()
