@@ -671,7 +671,7 @@ func evaluateCheckRuns(ctx context.Context, client *github.Client, owner, repo, 
 			}
 			continue
 		}
-		if r.GetConclusion() != "success" && r.GetConclusion() != "neutral" {
+		if !pullrequest.CheckConclusionPasses(r.GetConclusion()) {
 			if result.failed == "" {
 				result.failed = fmt.Sprintf("Check %q concluded with %q", r.GetName(), r.GetConclusion())
 			}

@@ -225,6 +225,19 @@ func (m *Manager) ReadyToMerge(ctx context.Context, pr *PullRequest) (bool, erro
 	return false, nil
 }
 
+// CheckConclusionPasses reports whether a completed check run's
+// conclusion counts as passing. Mirrors GitHub's own semantics for
+// required status checks: "neutral" and "skipped" satisfy a required
+// check just like "success" does.
+func CheckConclusionPasses(conclusion string) bool {
+	switch conclusion {
+	case "success", "neutral", "skipped":
+		return true
+	default:
+		return false
+	}
+}
+
 // ChecksStatus reports whether any check runs are still pending or have
 // failed. The miniprow check itself is excluded. hasExternal reports
 // whether at least one non-miniprow check exists.
@@ -247,7 +260,7 @@ func (m *Manager) ChecksStatus(ctx context.Context, pr *PullRequest) (pending, f
 			pending = true
 			continue
 		}
-		if r.GetConclusion() != "success" && r.GetConclusion() != "neutral" {
+		if !CheckConclusionPasses(r.GetConclusion()) {
 			failed = true
 		}
 	}
