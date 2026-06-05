@@ -178,6 +178,47 @@ func TestMergeIfReadySkipsWhenMissingLabel(t *testing.T) {
 	}
 }
 
+func TestCheckConclusionPasses(t *testing.T) {
+	t.Parallel()
+	passing := map[string]bool{
+		"success": true, "neutral": true, "skipped": true,
+		"failure": false, "cancelled": false, "timed_out": false,
+		"action_required": false, "stale": false, "": false,
+	}
+	for conclusion, want := range passing {
+		if got := CheckConclusionPasses(conclusion); got != want {
+			t.Errorf("CheckConclusionPasses(%q) = %v, want %v", conclusion, got, want)
+		}
+	}
+}
+
+func TestChecksStatusSkippedDoesNotFail(t *testing.T) {
+	t.Parallel()
+	gh, srv := newGHServer(t)
+	gh.checks = []*github.CheckRun{completed("success"), completed("skipped")}
+	m, err := NewManager(WithClient(newClient(t, srv.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pending, failed, hasExternal, err := m.ChecksStatus(context.Background(), newPR())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending || failed || !hasExternal {
+		t.Fatalf("skipped check should not block: pending=%v failed=%v hasExternal=%v", pending, failed, hasExternal)
+	}
+
+	gh.checks = append(gh.checks, completed("cancelled"))
+	_, failed, _, err = m.ChecksStatus(context.Background(), newPR())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Fatal("cancelled check should still count as failed")
+	}
+}
+
 func TestWithRequiredLabels(t *testing.T) {
 	t.Parallel()
 	gh, srv := newGHServer(t)
