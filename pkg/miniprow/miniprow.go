@@ -82,7 +82,7 @@ func New() (*App, error) {
 		hold.New(a, a.owners),
 		override.New(a),
 		assign.New(a, a.owners),
-		help.New(a, a.registry),
+		help.New(a, a.registry, a.config.AppID),
 		policy.New(a, policyeval.New(cacheTTL)),
 	} {
 		if err := a.registry.Register(p); err != nil {
