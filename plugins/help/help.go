@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/chainguard-dev/clog"
@@ -28,11 +29,15 @@ const Name = "help"
 type Plugin struct {
 	factory  plugins.ClientFactory
 	registry *plugins.Registry
+	appID    string
 }
 
-// New returns a help plugin.
-func New(factory plugins.ClientFactory, registry *plugins.Registry) *Plugin {
-	return &Plugin{factory: factory, registry: registry}
+// New returns a help plugin. appID is the numeric ID of the running
+// GitHub App; the repo-setup diagnostic uses it to pin the `miniprow`
+// required status check to this app so branch protection matches the
+// check runs this app actually posts.
+func New(factory plugins.ClientFactory, registry *plugins.Registry, appID string) *Plugin {
+	return &Plugin{factory: factory, registry: registry, appID: appID}
 }
 
 // Name implements plugins.Plugin.
@@ -181,10 +186,7 @@ func (p *Plugin) repoSetup(ctx context.Context, client *github.Client, owner, re
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden) {
 			issues = append(issues, "Branch protection is not configured on `main` (or the app lacks permission to read it). "+
 				"To prevent manual merges, add `miniprow` as a required status check:\n"+
-				"```\ngh api repos/"+owner+"/"+repo+"/branches/main/protection \\\n"+
-				"  --method PUT --input - <<'EOF'\n"+
-				`{"required_status_checks":{"strict":true,"contexts":["miniprow"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null}`+
-				"\nEOF\n```")
+				p.protectionSetupCmd(owner, repo))
 		} else {
 			log.WarnContext(ctx, "checking branch protection", "err", err)
 			issues = append(issues, "Could not check branch protection: "+err.Error())
@@ -255,6 +257,23 @@ func labelSet(ctx context.Context, client *github.Client, owner, repo string) ma
 		opt.Page = resp.NextPage
 	}
 	return out
+}
+
+// protectionSetupCmd returns a copy-pasteable `gh` command that configures
+// branch protection on main with `miniprow` as a required status check.
+// When the running app's ID is known it pins the check to that app via the
+// `checks` field, because GitHub matches a required check by context *and*
+// app ID — an unpinned context can be satisfied (or blocked) by a check run
+// from a different app of the same name. When the ID is unknown or
+// non-numeric it falls back to the app-agnostic `contexts` form.
+func (p *Plugin) protectionSetupCmd(owner, repo string) string {
+	required := `{"strict":true,"contexts":["miniprow"]}`
+	if _, err := strconv.Atoi(p.appID); err == nil {
+		required = `{"strict":true,"checks":[{"context":"miniprow","app_id":` + p.appID + `}]}`
+	}
+	body := `{"required_status_checks":` + required + `,"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null}`
+	return "```\ngh api repos/" + owner + "/" + repo + "/branches/main/protection \\\n" +
+		"  --method PUT --input - <<'EOF'\n" + body + "\nEOF\n```"
 }
 
 func postComment(ctx context.Context, client *github.Client, owner, repo string, number int, body string) error {
