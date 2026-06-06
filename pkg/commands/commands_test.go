@@ -107,6 +107,45 @@ func TestParse(t *testing.T) {
 			want: []Command{{Name: cmdLGTM, Line: 1}},
 		},
 		{
+			name: "help variant normalised",
+			in:   "/lgtm help",
+			want: []Command{{Name: helpCommand, Args: []string{cmdLGTM}, Line: 1}},
+		},
+		{
+			name: "help variant case-insensitive",
+			in:   "/APPROVE HELP",
+			want: []Command{{Name: helpCommand, Args: []string{cmdApprove}, Line: 1}},
+		},
+		{
+			name: "help topic form untouched",
+			in:   "/help lgtm",
+			want: []Command{{Name: helpCommand, Args: []string{cmdLGTM}, Line: 1}},
+		},
+		{
+			name: "bare help untouched",
+			in:   "/help",
+			want: []Command{{Name: helpCommand, Line: 1}},
+		},
+		{
+			name: "help with extra args not normalised",
+			in:   "/assign @alice help",
+			want: []Command{{
+				Name: "assign",
+				Args: []string{"@alice", "help"},
+				Line: 1,
+			}},
+		},
+		{
+			name: "help with cancel not normalised",
+			in:   "/lgtm help cancel",
+			want: []Command{{
+				Name:   cmdLGTM,
+				Args:   []string{"help"},
+				Cancel: true,
+				Line:   1,
+			}},
+		},
+		{
 			name: "crlf line endings",
 			in:   "/lgtm\r\n/approve\r\n",
 			want: []Command{
