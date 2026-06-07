@@ -19,6 +19,7 @@ func NewConfig() *Config {
 	return &Config{
 		Port:      "8000",
 		ApiHost:   "api.github.com", // Hostname is configurable for GH enteprise
+		AppSlug:   "miniprow",
 		KeyReader: &MemKeyReader{},
 	}
 }
@@ -33,7 +34,11 @@ type Config struct {
 
 	WebhookSecret string
 	AppID         string
-	PrivateKey    []byte
+	// AppSlug is the GitHub App's slug (the value GitHub uses to build
+	// the bot account `<slug>[bot]`). Combined with AppID it forms the
+	// bot's signoff identity for merge commits.
+	AppSlug    string
+	PrivateKey []byte
 }
 
 // KeyReader abstracts a mechanism to read the app private key. It is separate
@@ -68,6 +73,9 @@ func (c *Config) Load() error {
 	}
 	c.WebhookSecret = strings.TrimSpace(os.Getenv(envVarsPrefix + "_WEBHOOK_SECRET"))
 	c.AppID = strings.TrimSpace(os.Getenv(envVarsPrefix + "_APP_ID"))
+	if s := strings.TrimSpace(os.Getenv(envVarsPrefix + "_APP_SLUG")); s != "" {
+		c.AppSlug = s
+	}
 
 	if c.KeyReader == nil {
 		return errors.New("no key reader defined, unable to read private key")
