@@ -15,3 +15,10 @@ import (
 type ClientFactory interface {
 	InstallationClient(ctx context.Context, installID int64) (*github.Client, error)
 }
+
+// SignoffProvider exposes the GitHub App's commit signoff identity
+// (name and email of the `<slug>[bot]` account). It is optional —
+// callers should type-assert and skip the signoff when unsupported.
+type SignoffProvider interface {
+	SignoffIdentity() (name, email string)
+}

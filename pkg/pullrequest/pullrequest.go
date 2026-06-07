@@ -92,6 +92,17 @@ func WithClient(client *github.Client) OpFn {
 	}
 }
 
+// WithSignoff configures the identity used to add a `Signed-off-by:`
+// trailer to merge commit messages. Both name and email must be
+// non-empty for the trailer to be emitted.
+func WithSignoff(name, email string) OpFn {
+	return func(m *Manager) error {
+		m.Options.SignoffName = name
+		m.Options.SignoffEmail = email
+		return nil
+	}
+}
+
 // Manager is the pull request manager. This object has the functions to check
 // a PR's status, query data, merge and more.
 type Manager struct {
@@ -116,6 +127,11 @@ type Options struct {
 
 	// RequireCI blocks merge when no external check runs are found.
 	RequireCI bool
+
+	// SignoffName and SignoffEmail, when both set, are used to add a
+	// `Signed-off-by:` trailer to the merge commit message body.
+	SignoffName  string
+	SignoffEmail string
 }
 
 // MergeIfReady merges a pull request if  it's ready to go
@@ -134,13 +150,26 @@ func (m *Manager) MergeIfReady(ctx context.Context, pr *PullRequest) error {
 
 // Merge calls the GitHub REST API to merge a pull request.
 func (m *Manager) Merge(ctx context.Context, pr *PullRequest) error {
-	_, _, err := m.client.PullRequests.Merge(ctx, pr.Owner, pr.Repo, pr.Number, "Merged by miniprow", &github.PullRequestOptions{
+	_, _, err := m.client.PullRequests.Merge(ctx, pr.Owner, pr.Repo, pr.Number, m.mergeCommitMessage(), &github.PullRequestOptions{
 		MergeMethod: m.Options.MergeMethod,
 	})
 	if err != nil {
 		return fmt.Errorf("merging pull request: %w", err)
 	}
 	return nil
+}
+
+// mergeCommitMessage builds the body GitHub appends to the merge
+// commit. When a signoff identity is configured, a DCO-style
+// `Signed-off-by:` trailer is added so the bot's merge commit carries
+// its app email. Rebase merges ignore this body — DCO compliance for
+// rebases must come from the individual commits.
+func (m *Manager) mergeCommitMessage() string {
+	msg := "Merged by miniprow"
+	if m.Options.SignoffName != "" && m.Options.SignoffEmail != "" {
+		msg += fmt.Sprintf("\n\nSigned-off-by: %s <%s>", m.Options.SignoffName, m.Options.SignoffEmail)
+	}
+	return msg
 }
 
 // EnsurePullRequestData checks a pull request srtuct for completeness. A Pr can be

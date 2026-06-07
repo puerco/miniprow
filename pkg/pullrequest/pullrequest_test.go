@@ -21,7 +21,13 @@ type ghServer struct {
 	checks    []*github.CheckRun
 	merged    bool
 	mergeCode int
+	mergeBody mergeRequest
 	t         *testing.T
+}
+
+type mergeRequest struct {
+	CommitMessage string `json:"commit_message"`
+	MergeMethod   string `json:"merge_method"`
 }
 
 func newGHServer(t *testing.T) (*ghServer, *httptest.Server) {
@@ -53,6 +59,9 @@ func (g *ghServer) serve(w http.ResponseWriter, r *http.Request) {
 			g.t.Fatalf("encode: %v", err)
 		}
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/merge"):
+		if err := json.NewDecoder(r.Body).Decode(&g.mergeBody); err != nil {
+			g.t.Fatalf("decode merge body: %v", err)
+		}
 		if g.mergeCode != 0 {
 			w.WriteHeader(g.mergeCode)
 			return
@@ -216,6 +225,46 @@ func TestChecksStatusSkippedDoesNotFail(t *testing.T) {
 	}
 	if !failed {
 		t.Fatal("cancelled check should still count as failed")
+	}
+}
+
+func TestMergeAddsSignoffTrailer(t *testing.T) {
+	t.Parallel()
+	gh, srv := newGHServer(t)
+	gh.labels = []string{LGTMLabel, ApprovedLabel}
+	gh.checks = []*github.CheckRun{completed("success")}
+	m, err := NewManager(
+		WithClient(newClient(t, srv.URL)),
+		WithSignoff("miniprow", "1234+miniprow[bot]@users.noreply.github.com"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.MergeIfReady(context.Background(), newPR()); err != nil {
+		t.Fatal(err)
+	}
+	want := "Signed-off-by: miniprow <1234+miniprow[bot]@users.noreply.github.com>"
+	if !strings.Contains(gh.mergeBody.CommitMessage, want) {
+		t.Fatalf("commit_message missing signoff trailer:\n%s", gh.mergeBody.CommitMessage)
+	}
+}
+
+func TestMergeOmitsSignoffWhenUnset(t *testing.T) {
+	t.Parallel()
+	gh, srv := newGHServer(t)
+	gh.labels = []string{LGTMLabel, ApprovedLabel}
+	gh.checks = []*github.CheckRun{completed("success")}
+	m, err := NewManager(WithClient(newClient(t, srv.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.MergeIfReady(context.Background(), newPR()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gh.mergeBody.CommitMessage, "Signed-off-by:") {
+		t.Fatalf("unexpected signoff trailer with no identity configured:\n%s", gh.mergeBody.CommitMessage)
 	}
 }
 

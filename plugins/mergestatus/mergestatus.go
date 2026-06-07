@@ -509,12 +509,16 @@ func (p *Plugin) tryMerge(ctx context.Context, client *github.Client, pr prRef, 
 		return fmt.Errorf("fetching PR: %w", err)
 	}
 
-	mgr, err := pullrequest.NewManager(
+	opts := []pullrequest.OpFn{
 		pullrequest.WithClient(client),
 		pullrequest.WithMergeMethod(cfg.Merge.Method),
 		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
 		pullrequest.WithRequireCI(cfg.IsRequireCI()),
-	)
+	}
+	if sp, ok := p.factory.(plugins.SignoffProvider); ok {
+		opts = append(opts, pullrequest.WithSignoff(sp.SignoffIdentity()))
+	}
+	mgr, err := pullrequest.NewManager(opts...)
 	if err != nil {
 		return fmt.Errorf("creating manager: %w", err)
 	}

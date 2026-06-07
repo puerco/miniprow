@@ -299,6 +299,21 @@ func (a *App) Log(ctx context.Context, message string, params ...any) {
 	clog.FromContext(ctx).InfoContext(ctx, fmt.Sprintf(message, params...))
 }
 
+// SignoffIdentity returns the (name, email) pair used to add a
+// `Signed-off-by:` trailer to merge commits. The name is the app slug
+// ("miniprow" by default) and the email is the GitHub bot account
+// `<id>+<slug>[bot]@users.noreply.github.com`. Both values are empty
+// when AppID or AppSlug is unset, in which case the trailer is
+// omitted. Implements plugins.SignoffProvider.
+func (a *App) SignoffIdentity() (name, email string) {
+	if a.config.AppID == "" || a.config.AppSlug == "" {
+		return "", ""
+	}
+	name = a.config.AppSlug
+	email = fmt.Sprintf("%s+%s[bot]@users.noreply.github.com", a.config.AppID, a.config.AppSlug)
+	return name, email
+}
+
 // dispatch decodes a webhook payload into a plugin event, loads the
 // repo's `.miniprow.yaml` (falling back to defaults on any fetch
 // error), invalidates caches on push-to-main, and routes the event to
@@ -530,11 +545,13 @@ func (a *App) CheckPullRequest(ctx context.Context, installID int64, repo *githu
 		clog.FromContext(ctx).WarnContext(ctx, "loading .miniprow.yaml, falling back to defaults", "err", err)
 		cfg = config.Default()
 	}
+	signoffName, signoffEmail := a.SignoffIdentity()
 	manager, err := pullrequest.NewManager(
 		pullrequest.WithClient(client),
 		pullrequest.WithMergeMethod(cfg.Merge.Method),
 		pullrequest.WithRequiredLabels(cfg.RequiredLabels),
 		pullrequest.WithRequireCI(cfg.IsRequireCI()),
+		pullrequest.WithSignoff(signoffName, signoffEmail),
 	)
 	if err != nil {
 		return fmt.Errorf("building PR manager: %w", err)

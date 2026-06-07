@@ -220,6 +220,7 @@ following environment variables:
 | `MINIPROW_WEBHOOK_SECRET` | Yes | — | Webhook secret from the GitHub App settings |
 | `MINIPROW_PRIVATE_KEY` | Yes | — | PEM-encoded private key (literal `\n` escape sequences are converted automatically) |
 | `MINIPROW_PORT` | No | `8000` | HTTP port |
+| `MINIPROW_APP_SLUG` | No | `miniprow` | GitHub App slug; used as the `Signed-off-by:` name on merge commits, and combined with `MINIPROW_APP_ID` to build the bot email `<id>+<slug>[bot]@users.noreply.github.com` |
 
 The webhook callback endpoint is `POST /webhook`. The health check
 endpoint is `GET /healthz`.
