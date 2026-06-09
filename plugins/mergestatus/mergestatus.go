@@ -688,6 +688,17 @@ func httpStatusCode(err error) int {
 	return 0
 }
 
+// githubErrorMessage returns the message GitHub attached to an API error
+// (e.g. "Resource not accessible by integration"), or "" if err is not a
+// GitHub API error.
+func githubErrorMessage(err error) string {
+	var ge *github.ErrorResponse
+	if errors.As(err, &ge) {
+		return ge.Message
+	}
+	return ""
+}
+
 // isTransient returns true for errors that are worth retrying (server
 // errors, timeouts). Client errors (4xx) are permanent.
 func isTransient(err error) bool {
@@ -726,12 +737,34 @@ func isDeterministicMergeRejection(err error) bool {
 func MergeFailureMessage(mergeErr error) string {
 	switch httpStatusCode(mergeErr) {
 	case http.StatusForbidden:
+		// A 403 has two very different causes. GitHub returns
+		// "Resource not accessible by integration" when the app
+		// installation lacks `contents: write` (the permission merging
+		// needs, separate from the issues/checks/pull_requests
+		// permissions used to label and post checks) — or when a
+		// recently-added permission hasn't been accepted yet. Otherwise
+		// it is branch protection rejecting the merge. Don't blame
+		// branch protection for what is really a missing permission:
+		// the former doesn't even exist on private repos in free-plan
+		// orgs, where this is almost always the latter.
+		if strings.Contains(strings.ToLower(githubErrorMessage(mergeErr)), "not accessible by integration") {
+			return "Merge failed: the miniprow app is not authorized to merge (403). " +
+				"Merging requires the `contents: write` permission, which is " +
+				"separate from the permissions used to apply labels and post " +
+				"checks — so everything else works while only the merge fails.\n\n" +
+				"This happens when the app is missing `contents: write` for this " +
+				"repository, or when a recently-added permission has not been " +
+				"accepted yet.\n\n" +
+				"To fix: an organization or repository admin should open " +
+				"Settings → GitHub Apps → miniprow and accept the updated " +
+				"permissions (it may show \"requesting additional permissions\"). " +
+				"The next merge attempt will then succeed."
+		}
 		return "Merge failed: GitHub rejected the merge request (403). " +
 			"This usually means branch protection has `enforce_admins` enabled " +
 			"and a non-required check is failing. The `/override` label only " +
 			"affects miniprow's own check — GitHub's merge API independently " +
-			"enforces that all checks pass when `enforce_admins` is on.\n\n" +
-			"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
+			"enforces that all checks pass when `enforce_admins` is on.\n\n"
 	case http.StatusMethodNotAllowed:
 		return "Merge failed: the PR is not in a mergeable state (405). " +
 			"This can happen if there are merge conflicts or the branch is out of date."

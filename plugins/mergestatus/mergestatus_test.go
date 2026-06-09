@@ -160,6 +160,55 @@ func runStatus(t *testing.T, p *Plugin, gc *github.Client, ev plugins.EventType)
 	}
 }
 
+// ghError builds a github.ErrorResponse carrying the given HTTP status
+// and GitHub message, as MergeFailureMessage inspects both.
+func ghError(status int, message string) error {
+	return &github.ErrorResponse{
+		Response: &http.Response{StatusCode: status},
+		Message:  message,
+	}
+}
+
+// A 403 must be explained by its actual cause: a missing/pending
+// `contents: write` permission ("Resource not accessible by
+// integration") versus branch protection. Blaming branch protection for
+// a permission problem misleads users — especially on free-plan private
+// repos where branch protection does not exist.
+func TestMergeFailureMessage_403(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		err         error
+		wantContain string
+		wantAbsent  string
+	}{
+		{
+			name:        "missing permission",
+			err:         ghError(http.StatusForbidden, "Resource not accessible by integration"),
+			wantContain: "contents: write",
+			wantAbsent:  "enforce_admins",
+		},
+		{
+			name:        "branch protection",
+			err:         ghError(http.StatusForbidden, "Required status check \"ci\" is expected."),
+			wantContain: "enforce_admins",
+			wantAbsent:  "not authorized to merge",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := MergeFailureMessage(tc.err)
+			if !strings.Contains(got, tc.wantContain) {
+				t.Errorf("message = %q, want it to contain %q", got, tc.wantContain)
+			}
+			if strings.Contains(got, tc.wantAbsent) {
+				t.Errorf("message = %q, want it to NOT contain %q", got, tc.wantAbsent)
+			}
+		})
+	}
+}
+
 func cacheEntry(t *testing.T, p *Plugin) (failedMerge, bool) {
 	t.Helper()
 	p.mergeMu.Lock()
