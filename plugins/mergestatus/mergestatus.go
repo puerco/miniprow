@@ -291,100 +291,12 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 		return errors.New("could not determine head SHA")
 	}
 
-	// Evaluate conditions.
-	labels, err := labelSet(ctx, client, pr.owner, pr.repo, pr.number)
+	rd, labels, err := p.computeReadiness(ctx, client, pr.owner, pr.repo, pr.number, sha, author, cfg)
 	if err != nil {
-		return fmt.Errorf("listing labels: %w", err)
+		return err
 	}
 
-	// pending tracks conditions that aren't met yet but aren't errors
-	// (missing labels, pending checks). These produce a "neutral" (yellow)
-	// check run — the PR is waiting, not broken.
-	// problems track actual failures (failed checks, forbidden labels).
-	var pending []string
-	var problems []string
-
-	// 1. Required labels from config.
-	for _, required := range cfg.RequiredLabels {
-		if _, ok := labels[strings.ToLower(required)]; !ok {
-			pending = append(pending, fmt.Sprintf("Missing required label: `%s`", required))
-		}
-	}
-
-	// 2. Check whether other check runs pass (excluding our own).
-	overridden := override.IsOverridden(labels)
-	cr := evaluateCheckRuns(ctx, client, pr.owner, pr.repo, sha)
-	noCI := cfg.IsRequireCI() && !cr.hasExternalChecks
-	if cr.pending != "" {
-		pending = append(pending, cr.pending)
-	}
-	if cr.failed != "" && !overridden {
-		problems = append(problems, cr.failed)
-	} else if cr.failed != "" && overridden {
-		log.InfoContext(ctx, "checks failing but override is active, skipping failures")
-	}
-
-	// 3. Audit: ask all plugins if labels match the PR state.
-	auditInfo := plugins.PRAuditInfo{
-		Owner:  pr.owner,
-		Repo:   pr.repo,
-		Number: pr.number,
-		Author: author,
-		SHA:    sha,
-	}
-	assertions := p.registry.CollectAudit(ctx, client, auditInfo, cfg)
-	missingReq, presentForbid := plugins.EvaluateAudit(assertions, labels)
-	for _, a := range missingReq {
-		pending = append(pending, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
-	}
-	for _, a := range presentForbid {
-		problems = append(problems, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
-	}
-
-	// Build the check run output.
-	var (
-		status     string // statusCompleted or statusInProgress
-		conclusion string // only set when status is statusCompleted
-		title      string
-		summary    string
-	)
-	allProblems := make([]string, 0, len(pending)+len(problems))
-	allProblems = append(allProblems, pending...)
-	allProblems = append(allProblems, problems...)
-
-	switch {
-	case len(allProblems) == 0 && noCI:
-		status = statusCompleted
-		conclusion = conclusionSuccess
-		title = "Ready to merge (auto-merge disabled — no CI checks found)"
-		summary = "All required labels are present and audit is clean, but no external CI checks were found. " +
-			"miniprow will not auto-merge until at least one CI check is configured. " +
-			"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
-	case len(allProblems) == 0:
-		status = statusCompleted
-		conclusion = conclusionSuccess
-		title = "Ready to merge"
-		summary = "All required labels are present, checks pass, and audit is clean."
-	case len(problems) > 0:
-		// Actual failures — red (completed + failure).
-		status = statusCompleted
-		conclusion = "failure"
-		title = fmt.Sprintf("Not ready to merge — %s", allProblems[0])
-		if len(allProblems) > 1 {
-			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", allProblems[0], len(allProblems)-1)
-		}
-		summary = strings.Join(allProblems, "\n")
-	default:
-		// Only pending conditions — in_progress blocks merge in branch
-		// protection (unlike neutral which allows it).
-		status = "in_progress"
-		title = fmt.Sprintf("Waiting — %s", pending[0])
-		if len(pending) > 1 {
-			title = fmt.Sprintf("Waiting — %s (+%d more)", pending[0], len(pending)-1)
-		}
-		summary = strings.Join(pending, "\n")
-	}
-
+	status, conclusion, title, summary := buildCheckOutput(rd)
 	log.InfoContext(ctx, "setting merge status", "status", status, "conclusion", conclusion, "sha", sha[:min(len(sha), 8)])
 
 	opts := github.CreateCheckRunOptions{
@@ -399,13 +311,225 @@ func (p *Plugin) updateStatus(ctx context.Context, eventType plugins.EventType, 
 	if status == statusCompleted {
 		opts.Conclusion = github.Ptr(conclusion)
 	}
-	_, _, err = client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, opts)
-	if err != nil {
+	if _, _, err := client.Checks.CreateCheckRun(ctx, pr.owner, pr.repo, opts); err != nil {
 		return fmt.Errorf("creating check run: %w", err)
 	}
 
-	p.reconcileMerge(ctx, eventType, client, pr, cfg, sha, conclusion, noCI, labels)
+	p.reconcileMerge(ctx, eventType, client, pr, cfg, sha, conclusion, rd.NoCI, labels)
 	return nil
+}
+
+// Readiness summarizes whether a PR meets every merge condition. It is
+// computed on demand by updateStatus (to post the `miniprow` check run)
+// and by the exported Evaluate/Verify methods (used by the /verify
+// command). The string slices hold human-readable explanations.
+//
+// Conditions are split along two axes: label vs. check (so `/verify
+// labels` can report just the label subset) and pending vs. problem
+// (pending conditions are "waiting", problems are outright failures —
+// this drives the check-run colour).
+type Readiness struct {
+	// SHA is the head commit the evaluation ran against.
+	SHA string
+	// NoCI is true when require_ci is on but no external check exists. The
+	// PR is otherwise ready but miniprow will not merge it without CI.
+	NoCI bool
+
+	labelPending  []string // missing required labels + audit "should be present"
+	checkPending  []string // external checks not yet completed
+	labelProblems []string // audit "should not be present" (e.g. a /hold)
+	checkProblems []string // external checks that failed (and not overridden)
+}
+
+// NewReadiness assembles a Readiness from its label- and check-related
+// issue lists. It is for callers (and tests) that synthesize a result
+// rather than computing one via Evaluate/Verify; the issues are recorded
+// as pending conditions. An empty result with noCI false is Ready.
+func NewReadiness(sha string, noCI bool, labelIssues, checkIssues []string) *Readiness {
+	return &Readiness{SHA: sha, NoCI: noCI, labelPending: labelIssues, checkPending: checkIssues}
+}
+
+func (r *Readiness) pending() []string {
+	return append(append([]string{}, r.labelPending...), r.checkPending...)
+}
+
+func (r *Readiness) problems() []string {
+	return append(append([]string{}, r.labelProblems...), r.checkProblems...)
+}
+
+// Ready reports whether every merge condition is satisfied. It does not
+// consider NoCI: a PR can be Ready yet still be held back from merging
+// because no CI checks exist (see Verify).
+func (r *Readiness) Ready() bool {
+	return len(r.labelPending)+len(r.checkPending)+len(r.labelProblems)+len(r.checkProblems) == 0
+}
+
+// LabelIssues returns the unmet label-related conditions (missing required
+// labels and audit assertions). Used by `/verify labels`.
+func (r *Readiness) LabelIssues() []string {
+	return append(append([]string{}, r.labelPending...), r.labelProblems...)
+}
+
+// AllIssues returns every unmet condition, pending ones first.
+func (r *Readiness) AllIssues() []string {
+	return append(r.pending(), r.problems()...)
+}
+
+// computeReadiness evaluates the merge conditions for a PR: required
+// labels, external check runs, and the plugin audit. It returns the
+// readiness and the PR's current label set (reused by reconcileMerge).
+func (p *Plugin) computeReadiness(ctx context.Context, client *github.Client, owner, repo string, number int, sha, author string, cfg *config.Config) (*Readiness, map[string]struct{}, error) {
+	log := clog.FromContext(ctx)
+	rd := &Readiness{SHA: sha}
+
+	labels, err := labelSet(ctx, client, owner, repo, number)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing labels: %w", err)
+	}
+
+	// 1. Required labels from config.
+	for _, required := range cfg.RequiredLabels {
+		if _, ok := labels[strings.ToLower(required)]; !ok {
+			rd.labelPending = append(rd.labelPending, fmt.Sprintf("Missing required label: `%s`", required))
+		}
+	}
+
+	// 2. Check whether other check runs pass (excluding our own).
+	overridden := override.IsOverridden(labels)
+	cr := evaluateCheckRuns(ctx, client, owner, repo, sha)
+	rd.NoCI = cfg.IsRequireCI() && !cr.hasExternalChecks
+	if cr.pending != "" {
+		rd.checkPending = append(rd.checkPending, cr.pending)
+	}
+	if cr.failed != "" && !overridden {
+		rd.checkProblems = append(rd.checkProblems, cr.failed)
+	} else if cr.failed != "" && overridden {
+		log.InfoContext(ctx, "checks failing but override is active, skipping failures")
+	}
+
+	// 3. Audit: ask all plugins if labels match the PR state.
+	auditInfo := plugins.PRAuditInfo{Owner: owner, Repo: repo, Number: number, Author: author, SHA: sha}
+	assertions := p.registry.CollectAudit(ctx, client, auditInfo, cfg)
+	missingReq, presentForbid := plugins.EvaluateAudit(assertions, labels)
+	for _, a := range missingReq {
+		rd.labelPending = append(rd.labelPending, fmt.Sprintf("Audit: label `%s` should be present (%s)", a.Label, a.Reason))
+	}
+	for _, a := range presentForbid {
+		rd.labelProblems = append(rd.labelProblems, fmt.Sprintf("Audit: label `%s` should not be present (%s)", a.Label, a.Reason))
+	}
+
+	return rd, labels, nil
+}
+
+// buildCheckOutput maps a Readiness to the `miniprow` check run's status,
+// conclusion, title and summary.
+func buildCheckOutput(rd *Readiness) (status, conclusion, title, summary string) {
+	pending := rd.pending()
+	problems := rd.problems()
+	allProblems := rd.AllIssues()
+
+	switch {
+	case len(allProblems) == 0 && rd.NoCI:
+		return statusCompleted, conclusionSuccess,
+			"Ready to merge (auto-merge disabled — no CI checks found)",
+			"All required labels are present and audit is clean, but no external CI checks were found. " +
+				"miniprow will not auto-merge until at least one CI check is configured. " +
+				"To override this, set `merge.require_ci: false` in `.miniprow.yaml`."
+	case len(allProblems) == 0:
+		return statusCompleted, conclusionSuccess,
+			"Ready to merge",
+			"All required labels are present, checks pass, and audit is clean."
+	case len(problems) > 0:
+		// Actual failures — red (completed + failure).
+		title = fmt.Sprintf("Not ready to merge — %s", allProblems[0])
+		if len(allProblems) > 1 {
+			title = fmt.Sprintf("Not ready to merge — %s (+%d more)", allProblems[0], len(allProblems)-1)
+		}
+		return statusCompleted, "failure", title, strings.Join(allProblems, "\n")
+	default:
+		// Only pending conditions — in_progress blocks merge in branch
+		// protection (unlike neutral which allows it).
+		title = fmt.Sprintf("Waiting — %s", pending[0])
+		if len(pending) > 1 {
+			title = fmt.Sprintf("Waiting — %s (+%d more)", pending[0], len(pending)-1)
+		}
+		return "in_progress", "", title, strings.Join(pending, "\n")
+	}
+}
+
+// Evaluate computes a PR's merge readiness on demand without posting a
+// check run or attempting a merge. It is used by `/verify labels`.
+func (p *Plugin) Evaluate(ctx context.Context, client *github.Client, owner, repo string, number int, cfg *config.Config) (*Readiness, error) {
+	sha, author, err := resolveHead(ctx, client, owner, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	rd, _, err := p.computeReadiness(ctx, client, owner, repo, number, sha, author, cfg)
+	return rd, err
+}
+
+// Verify evaluates merge readiness and, when every condition is met,
+// forces a merge attempt. Unlike the event-driven path it bypasses the
+// issue_comment timing guard and clears any cached merge failure, so a
+// PR that miniprow left stuck is retried. It honours require_ci (it will
+// not merge a CI-less PR) but ignores auto_merge, since /verify is an
+// explicit human request to merge now. It returns the readiness and
+// whether a merge was performed; a non-nil error with a non-nil Readiness
+// means the PR was ready but the merge attempt failed.
+func (p *Plugin) Verify(ctx context.Context, client *github.Client, owner, repo string, number int, cfg *config.Config) (*Readiness, bool, error) {
+	sha, author, err := resolveHead(ctx, client, owner, repo, number)
+	if err != nil {
+		return nil, false, err
+	}
+	rd, labels, err := p.computeReadiness(ctx, client, owner, repo, number, sha, author, cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	if !rd.Ready() || rd.NoCI {
+		return rd, false, nil
+	}
+
+	// Explicit /verify: drop any cached failure and force a fresh attempt.
+	key := fmt.Sprintf("%s/%s#%d", owner, repo, number)
+	p.mergeMu.Lock()
+	delete(p.mergeFailed, key)
+	p.mergeMu.Unlock()
+
+	pr := prRef{owner: owner, repo: repo, number: number, sha: sha, author: author}
+	mergeErr := p.tryMerge(ctx, client, pr, cfg)
+	if mergeErr == nil {
+		return rd, true, nil
+	}
+
+	clog.FromContext(ctx).ErrorContext(ctx, "verify merge attempt failed", "err", mergeErr)
+	entry := failedMerge{stateKey: stateKeyFor(sha, labels)}
+	if !isDeterministicMergeRejection(mergeErr) {
+		entry.expiry = time.Now().Add(mergeFailureCooldown)
+	}
+	p.mergeMu.Lock()
+	p.mergeFailed[key] = entry
+	p.mergeMu.Unlock()
+	return rd, false, mergeErr
+}
+
+// resolveHead fetches a PR's head SHA and author login.
+func resolveHead(ctx context.Context, client *github.Client, owner, repo string, number int) (sha, author string, err error) {
+	fullPR, _, err := client.PullRequests.Get(ctx, owner, repo, number)
+	if err != nil {
+		return "", "", fmt.Errorf("fetching PR: %w", err)
+	}
+	return fullPR.GetHead().GetSHA(), fullPR.GetUser().GetLogin(), nil
+}
+
+// stateKeyFor builds the SHA + sorted-label fingerprint used to decide
+// whether a cached merge failure still applies to the PR's current state.
+func stateKeyFor(sha string, labels map[string]struct{}) string {
+	labelNames := make([]string, 0, len(labels))
+	for l := range labels {
+		labelNames = append(labelNames, l)
+	}
+	slices.Sort(labelNames)
+	return sha + "|" + strings.Join(labelNames, ",")
 }
 
 // reconcileMerge attempts the merge when the PR is ready, or clears any
@@ -448,12 +572,7 @@ func (p *Plugin) attemptMerge(ctx context.Context, client *github.Client, pr prR
 	// Build a state fingerprint from SHA + sorted label names so that any
 	// label change (hold, override, lgtm, approved) also triggers a fresh
 	// merge attempt on the same commit.
-	labelNames := make([]string, 0, len(labels))
-	for l := range labels {
-		labelNames = append(labelNames, l)
-	}
-	slices.Sort(labelNames)
-	stateKey := sha + "|" + strings.Join(labelNames, ",")
+	stateKey := stateKeyFor(sha, labels)
 
 	p.mergeMu.Lock()
 	prev, hadPrev := p.mergeFailed[key]
@@ -597,27 +716,32 @@ func isDeterministicMergeRejection(err error) bool {
 	return false
 }
 
-func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
-	var msg string
+// MergeFailureMessage renders a human-readable explanation of a failed
+// merge attempt, keyed off the GitHub HTTP status. It is shared by the
+// event-driven failure comment and the /verify command.
+func MergeFailureMessage(mergeErr error) string {
 	switch httpStatusCode(mergeErr) {
 	case http.StatusForbidden:
-		msg = "Merge failed: GitHub rejected the merge request (403). " +
+		return "Merge failed: GitHub rejected the merge request (403). " +
 			"This usually means branch protection has `enforce_admins` enabled " +
 			"and a non-required check is failing. The `/override` label only " +
 			"affects miniprow's own check — GitHub's merge API independently " +
 			"enforces that all checks pass when `enforce_admins` is on.\n\n" +
 			"To fix: disable `enforce_admins` in branch protection, or fix the failing check."
 	case http.StatusMethodNotAllowed:
-		msg = "Merge failed: the PR is not in a mergeable state (405). " +
+		return "Merge failed: the PR is not in a mergeable state (405). " +
 			"This can happen if there are merge conflicts or the branch is out of date."
 	case http.StatusConflict:
-		msg = "Merge failed: conflict (409). The head branch may have been modified. " +
+		return "Merge failed: conflict (409). The head branch may have been modified. " +
 			"A new merge attempt will be made when the PR is updated."
 	default:
-		msg = fmt.Sprintf("Merge failed: %v\n\nA new attempt will be made when the PR state changes.", mergeErr)
+		return fmt.Sprintf("Merge failed: %v\n\nA new attempt will be made when the PR state changes.", mergeErr)
 	}
+}
+
+func (p *Plugin) postMergeFailure(ctx context.Context, client *github.Client, pr prRef, mergeErr error) {
 	_, _, err := client.Issues.CreateComment(ctx, pr.owner, pr.repo, pr.number, &github.IssueComment{
-		Body: github.Ptr(msg),
+		Body: github.Ptr(MergeFailureMessage(mergeErr)),
 	})
 	if err != nil {
 		clog.FromContext(ctx).ErrorContext(ctx, "posting merge failure comment", "err", err)
