@@ -185,7 +185,7 @@ func TestMergeFailureMessage_403(t *testing.T) {
 		{
 			name:        "missing permission",
 			err:         ghError(http.StatusForbidden, "Resource not accessible by integration"),
-			wantContain: "contents: write",
+			wantContain: "workflows: write",
 			wantAbsent:  "enforce_admins",
 		},
 		{
