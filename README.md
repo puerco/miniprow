@@ -48,6 +48,9 @@ state on each webhook event.
 | `/unassign @user` | Remove assignees |
 | `/override` | Bypass failing check runs (authorized users only) |
 | `/override cancel` | Remove the override |
+| `/verify` | Re-check all merge requirements; merge if ready, else report what's missing |
+| `/verify labels` | Audit and report the label conditions |
+| `/verify policy` | Re-evaluate the AMPEL policies |
 | `/help` | Show available commands |
 | `/help <plugin>` | Show help for a specific plugin |
 | `/help repo-setup` | Check if the repo is configured correctly |
@@ -71,6 +74,7 @@ default:
 | [hold](docs/plugins/hold.md) | Blocks merge via `/hold` (negative label) |
 | [assign](docs/plugins/assign.md) | Manages PR assignees via `/assign` and `/unassign` |
 | [override](docs/plugins/override.md) | Bypasses failing checks via `/override` |
+| [verify](docs/plugins/verify.md) | On-demand merge verification via `/verify` |
 | [help](docs/plugins/help.md) | Responds to `/help` commands |
 
 ## Configuration

@@ -40,6 +40,7 @@ import (
 	"github.com/carabiner-dev/miniprow/plugins/policy"
 	"github.com/carabiner-dev/miniprow/plugins/review"
 	"github.com/carabiner-dev/miniprow/plugins/stalelgtm"
+	"github.com/carabiner-dev/miniprow/plugins/verify"
 )
 
 // cacheTTL is the fallback expiry for per-repo config and OWNERS
@@ -73,16 +74,24 @@ func New() (*App, error) {
 	// Register the v1 plugins. The set is intentionally fixed — the
 	// per-repo config decides which of these actually run for a given
 	// event (see Registry.Dispatch).
+	//
+	// merge-status is constructed first so the verify plugin can delegate
+	// readiness/merge decisions to it. verify is registered before policy
+	// so that a bare /verify evaluates against the PR's current check state
+	// before the policy plugin re-runs (and momentarily re-pends) its
+	// checks in the same dispatch.
+	ms := mergestatus.New(a, a.registry)
 	for _, p := range []plugins.Plugin{
 		lgtm.New(a, a.owners),
 		approve.New(a, a.owners),
 		stalelgtm.New(a),
-		mergestatus.New(a, a.registry),
+		ms,
 		review.New(a, a.owners),
 		hold.New(a, a.owners),
 		override.New(a),
 		assign.New(a, a.owners),
 		help.New(a, a.registry, a.config.AppID),
+		verify.New(a, a.owners, ms),
 		policy.New(a, policyeval.New(cacheTTL)),
 	} {
 		if err := a.registry.Register(p); err != nil {

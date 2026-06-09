@@ -36,6 +36,13 @@ const CheckPrefix = "miniprow/policy/"
 // RetestCommand re-runs all policy checks for a PR without a new commit.
 const RetestCommand = "retest"
 
+// verifyCommand and verifyPolicyArg let `/verify` (bare) and
+// `/verify policy` re-trigger policy evaluation alongside `/retest`.
+const (
+	verifyCommand   = "verify"
+	verifyPolicyArg = "policy"
+)
+
 // GitHub check run status and conclusion values.
 const (
 	statusInProgress  = "in_progress"
@@ -66,7 +73,8 @@ func (*Plugin) Help() string {
 Evaluates the policies listed under ` + "`policy.policies`" + ` in ` + "`.miniprow.yaml`" + ` against the PR's head commit, posting a ` + "`" + CheckPrefix + "<id>`" + ` check run per policy. A failing policy blocks the merge unless ` + "`policy.enforce`" + ` is ` + "`false`" + `.
 
 **Commands:**
-- ` + "`/retest`" + ` — re-evaluates all policies for the PR (e.g. after new attestations are published).`
+- ` + "`/retest`" + ` — re-evaluates all policies for the PR (e.g. after new attestations are published).
+- ` + "`/verify policy`" + ` — same as ` + "`/retest`" + `; re-evaluates all policies (also runs as part of a bare ` + "`/verify`" + `).`
 }
 
 // Handles implements plugins.Plugin.
@@ -173,7 +181,12 @@ func (p *Plugin) targetFor(ev *plugins.Event) (target, bool) {
 		if ic == nil || ic.GetAction() != "created" || !ic.GetIssue().IsPullRequest() {
 			return target{}, false
 		}
-		if !hasRetest(ic.GetComment().GetBody()) {
+		// Skip closed/merged PRs so a bare /verify that merges a PR in the
+		// same dispatch doesn't trigger a pointless re-evaluation on it.
+		if ic.GetIssue().GetState() == "closed" {
+			return target{}, false
+		}
+		if !triggersReeval(ic.GetComment().GetBody()) {
 			return target{}, false
 		}
 		return target{
@@ -189,11 +202,18 @@ func (p *Plugin) targetFor(ev *plugins.Event) (target, bool) {
 	return target{}, false
 }
 
-// hasRetest reports whether the comment body contains a /retest command.
-func hasRetest(body string) bool {
+// triggersReeval reports whether the comment body asks for a fresh policy
+// evaluation. That is `/retest`, a bare `/verify` (full-recovery sweep),
+// or `/verify policy`. `/verify labels` does not re-evaluate policies.
+func triggersReeval(body string) bool {
 	for _, c := range commands.Parse(body) {
-		if c.Name == RetestCommand {
+		switch c.Name {
+		case RetestCommand:
 			return true
+		case verifyCommand:
+			if len(c.Args) == 0 || strings.EqualFold(c.Args[0], verifyPolicyArg) {
+				return true
+			}
 		}
 	}
 	return false

@@ -268,14 +268,22 @@ func TestTargetForCheckRunRerequest(t *testing.T) {
 	}
 }
 
-func TestHasRetest(t *testing.T) {
+func TestTriggersReeval(t *testing.T) {
 	t.Parallel()
 
-	if !hasRetest("please re-run\n/retest\nthanks") {
-		t.Fatal("should detect /retest")
-	}
-	if hasRetest("/lgtm") {
-		t.Fatal("should not detect /retest in /lgtm")
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"please re-run\n/retest\nthanks", true},
+		{"/verify", true},
+		{"/verify policy", true},
+		{"/verify labels", false},
+		{"/lgtm", false},
+	} {
+		if got := triggersReeval(tc.body); got != tc.want {
+			t.Errorf("triggersReeval(%q) = %v, want %v", tc.body, got, tc.want)
+		}
 	}
 }
 
